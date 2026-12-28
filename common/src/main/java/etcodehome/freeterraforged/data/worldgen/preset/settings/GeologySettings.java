@@ -14,8 +14,8 @@ import java.util.Map;
 import java.util.Objects;
 
 /** Controls decorative rock structure. Fault throw is in world blocks. */
-public record GeologySettings(float faultThrow, boolean intrusions, boolean unconformities, Layers layers,
-                              Decoration decoration, Igneous igneous, Map<RegionalSequence, RegionalPalette> regionalPalettes) {
+public record GeologySettings(float faultThrow, boolean unconformities, Layers layers,
+                              Decoration decoration, Map<RegionalSequence, RegionalPalette> regionalPalettes) {
     public static final Map<RegionalSequence, RegionalPalette> DEFAULT_REGIONAL_PALETTES = Map.of(
         RegionalSequence.CARBONATE_SHELF, new RegionalPalette(
             List.of(),
@@ -60,21 +60,19 @@ public record GeologySettings(float faultThrow, boolean intrusions, boolean unco
             blocks("cobblestone", "tuff", "deepslate", "mud"),
             RegionalPalette.DEFAULT_WEIGHT)
     );
-    public static final GeologySettings DEFAULT = new GeologySettings(70.910576F, true, true, Layers.DEFAULT,
-        Decoration.DEFAULT, Igneous.DEFAULT, DEFAULT_REGIONAL_PALETTES);
-    public static final GeologySettings DISABLED = new GeologySettings(0, false, false, Layers.DEFAULT,
-        Decoration.NONE, Igneous.NONE, Map.of());
+    public static final GeologySettings DEFAULT = new GeologySettings(70.910576F, true, Layers.DEFAULT,
+        Decoration.DEFAULT, DEFAULT_REGIONAL_PALETTES);
+    public static final GeologySettings DISABLED = new GeologySettings(0, false, Layers.DEFAULT,
+        Decoration.NONE, Map.of());
     private static final String SEDIMENTARY_PALETTE_REQUIRED = "At least one sedimentary palette must have a positive weight";
     static final Codec<Map<RegionalSequence, RegionalPalette>> REGIONAL_PALETTES_CODEC =
         Codec.unboundedMap(Codec.STRING, RegionalPalette.CODEC)
             .flatXmap(GeologySettings::decodePalettes, GeologySettings::encodePalettes);
     public static final Codec<GeologySettings> CODEC = RecordCodecBuilder.create(i -> i.group(
         Codec.floatRange(0, 96).optionalFieldOf("faultThrow", DEFAULT.faultThrow).forGetter(GeologySettings::faultThrow),
-        Codec.BOOL.optionalFieldOf("intrusions", DEFAULT.intrusions).forGetter(GeologySettings::intrusions),
         Codec.BOOL.optionalFieldOf("unconformities", DEFAULT.unconformities).forGetter(GeologySettings::unconformities),
         Layers.CODEC.optionalFieldOf("layers", Layers.DEFAULT).forGetter(GeologySettings::layers),
         Decoration.CODEC.optionalFieldOf("decoration", Decoration.DEFAULT).forGetter(GeologySettings::decoration),
-        Igneous.CODEC.optionalFieldOf("igneous", Igneous.DEFAULT).forGetter(GeologySettings::igneous),
         REGIONAL_PALETTES_CODEC.optionalFieldOf("regionalPalettes", DEFAULT_REGIONAL_PALETTES)
             .forGetter(GeologySettings::regionalPalettes)
     ).apply(i, GeologySettings::new));
@@ -93,7 +91,6 @@ public record GeologySettings(float faultThrow, boolean intrusions, boolean unco
         }
         Objects.requireNonNull(layers, "layers");
         Objects.requireNonNull(decoration, "decoration");
-        Objects.requireNonNull(igneous, "igneous");
         regionalPalettes = Map.copyOf(regionalPalettes);
         if (!RegionalSequence.hasSedimentaryPalette(regionalPalettes, null)) {
             throw new IllegalArgumentException(SEDIMENTARY_PALETTE_REQUIRED);
@@ -123,16 +120,16 @@ public record GeologySettings(float faultThrow, boolean intrusions, boolean unco
         return DataResult.success(encoded);
     }
 
-    public GeologySettings(float faultThrow, boolean intrusions, boolean unconformities) {
-        this(faultThrow, intrusions, unconformities, Layers.DEFAULT);
+    public GeologySettings(float faultThrow, boolean unconformities) {
+        this(faultThrow, unconformities, Layers.DEFAULT);
     }
 
-    public GeologySettings(float faultThrow, boolean intrusions, boolean unconformities, Layers layers) {
-        this(faultThrow, intrusions, unconformities, layers, Decoration.DEFAULT);
+    public GeologySettings(float faultThrow, boolean unconformities, Layers layers) {
+        this(faultThrow, unconformities, layers, Decoration.DEFAULT);
     }
 
-    public GeologySettings(float faultThrow, boolean intrusions, boolean unconformities, Layers layers, Decoration decoration) {
-        this(faultThrow, intrusions, unconformities, layers, decoration, Igneous.DEFAULT, Map.of());
+    public GeologySettings(float faultThrow, boolean unconformities, Layers layers, Decoration decoration) {
+        this(faultThrow, unconformities, layers, decoration, Map.of());
     }
 
     public GeologySettings withRegionalPalette(RegionalSequence sequence, RegionalPalette palette) {
@@ -143,60 +140,23 @@ public record GeologySettings(float faultThrow, boolean intrusions, boolean unco
         } else {
             palettes.put(sequence, palette);
         }
-        return new GeologySettings(this.faultThrow, this.intrusions, this.unconformities, this.layers, this.decoration,
-            this.igneous, palettes);
+        return new GeologySettings(this.faultThrow, this.unconformities, this.layers, this.decoration, palettes);
     }
 
     public GeologySettings withFaultThrow(float value) {
-        return new GeologySettings(value, intrusions, unconformities, layers, decoration, igneous, this.regionalPalettes);
-    }
-
-    public GeologySettings withIntrusions(boolean value) {
-        return new GeologySettings(faultThrow, value, unconformities, layers, decoration, igneous, this.regionalPalettes);
+        return new GeologySettings(value, unconformities, layers, decoration, this.regionalPalettes);
     }
 
     public GeologySettings withUnconformities(boolean value) {
-        return new GeologySettings(faultThrow, intrusions, value, layers, decoration, igneous, this.regionalPalettes);
+        return new GeologySettings(faultThrow, value, layers, decoration, this.regionalPalettes);
     }
 
     public GeologySettings withLayers(Layers value) {
-        return new GeologySettings(faultThrow, intrusions, unconformities, value, decoration, igneous, this.regionalPalettes);
+        return new GeologySettings(faultThrow, unconformities, value, decoration, this.regionalPalettes);
     }
 
     public GeologySettings withDecoration(Decoration value) {
-        return new GeologySettings(faultThrow, intrusions, unconformities, layers, value, igneous, this.regionalPalettes);
-    }
-
-    public GeologySettings withIgneous(Igneous value) {
-        return new GeologySettings(faultThrow, intrusions, unconformities, layers, decoration, value, this.regionalPalettes);
-    }
-
-    /** Additional intrusions. The original intrusions switch controls dikes. */
-    public record Igneous(boolean plutons, boolean diapirs, boolean sills, boolean regionalHistory) {
-        public static final Igneous NONE = new Igneous(false, false, false, false);
-        public static final Igneous DEFAULT = new Igneous(true, true, true, true);
-        public static final Codec<Igneous> CODEC = RecordCodecBuilder.create(i -> i.group(
-            Codec.BOOL.optionalFieldOf("plutons", DEFAULT.plutons).forGetter(Igneous::plutons),
-            Codec.BOOL.optionalFieldOf("diapirs", DEFAULT.diapirs).forGetter(Igneous::diapirs),
-            Codec.BOOL.optionalFieldOf("sills", DEFAULT.sills).forGetter(Igneous::sills),
-            Codec.BOOL.optionalFieldOf("regionalHistory", DEFAULT.regionalHistory).forGetter(Igneous::regionalHistory)
-        ).apply(i, Igneous::new));
-
-        public Igneous withPlutons(boolean value) {
-            return new Igneous(value, diapirs, sills, regionalHistory);
-        }
-
-        public Igneous withDiapirs(boolean value) {
-            return new Igneous(plutons, value, sills, regionalHistory);
-        }
-
-        public Igneous withSills(boolean value) {
-            return new Igneous(plutons, diapirs, value, regionalHistory);
-        }
-
-        public Igneous withRegionalHistory(boolean value) {
-            return new Igneous(plutons, diapirs, sills, value);
-        }
+        return new GeologySettings(faultThrow, unconformities, layers, value, this.regionalPalettes);
     }
 
     /** Zero disables each enhancement. */
@@ -244,29 +204,25 @@ public record GeologySettings(float faultThrow, boolean intrusions, boolean unco
         }
     }
 
-    public record Outcrops(float weathering, float creviceShading) {
-        public static final Outcrops NONE = new Outcrops(0, 0);
-        public static final Outcrops DEFAULT = new Outcrops(1.0F, 0F);
+    public record Outcrops(float creviceShading) {
+        public static final Outcrops NONE = new Outcrops(0F);
+        public static final Outcrops DEFAULT = NONE;
         public static final Codec<Outcrops> CODEC = RecordCodecBuilder.create(i -> i.group(
-            Codec.floatRange(0, 1).optionalFieldOf("weathering", DEFAULT.weathering).forGetter(Outcrops::weathering),
             Codec.floatRange(0, 1).optionalFieldOf("creviceShading", DEFAULT.creviceShading).forGetter(Outcrops::creviceShading)
         ).apply(i, Outcrops::new));
 
         public Outcrops {
-            Decoration.checkRange("bedding weathering", weathering);
-            Decoration.checkRange("crevice shading", creviceShading);
+            if (!Float.isFinite(creviceShading) || creviceShading < 0 || creviceShading > 1) {
+                throw new IllegalArgumentException("Invalid crevice shading: " + creviceShading);
+            }
         }
 
         public boolean enabled() {
-            return weathering > 0 || creviceShading > 0;
-        }
-
-        public Outcrops withWeathering(float value) {
-            return new Outcrops(value, creviceShading);
+            return creviceShading > 0;
         }
 
         public Outcrops withCreviceShading(float value) {
-            return new Outcrops(weathering, value);
+            return new Outcrops(value);
         }
     }
 

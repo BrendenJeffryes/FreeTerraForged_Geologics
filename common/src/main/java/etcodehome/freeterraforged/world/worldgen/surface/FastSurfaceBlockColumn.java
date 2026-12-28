@@ -2,7 +2,9 @@ package etcodehome.freeterraforged.world.worldgen.surface;
 
 import java.util.EnumSet;
 import etcodehome.freeterraforged.world.worldgen.IPalettedContainerBulk;
+import etcodehome.freeterraforged.world.worldgen.geology.ColumnSpans;
 import net.minecraft.core.BlockPos;
+import org.jetbrains.annotations.Nullable;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -259,16 +261,17 @@ public final class FastSurfaceBlockColumn implements BlockColumn {
 
 	/**
 	 * Replaces every {@code defaultBlock} occurrence in {@code [bottomY..topY]} at {@code (lx, lz)}
-	 * with {@code states[y - bufBaseY]}, resolving each section's palette once per 16-block section
-	 * instead of once per rock layer. Falls back per-block if any non-plain-opaque state is present.
+	 * using descending run-length {@link ColumnSpans} (substituting {@code fallbackState} for null
+	 * entries). Skips {@code defaultBlock} spans in O(1), resolves palette IDs once per span, and
+	 * falls back per-block if any non-plain-opaque state is present.
 	 */
-	public void fillDefaultBlockArray(
+	public void fillDefaultBlockSpans(
 			int lx,
 			int lz,
 			int topY,
 			int bottomY,
-			BlockState[] states,
-			int bufBaseY,
+			@Nullable BlockState fallbackState,
+			ColumnSpans spans,
 			boolean allPlainOpaque
 	) {
 		if (topY < bottomY) {
@@ -279,18 +282,41 @@ public final class FastSurfaceBlockColumn implements BlockColumn {
 		if (clampedTop < clampedBottom) {
 			return;
 		}
+		int spanCount = spans.count();
+		if (spanCount == 0) {
+			return;
+		}
+		int[] spanTopY = spans.topYs();
+		int[] spanBottomY = spans.bottomYs();
+		BlockState[] spanStates = spans.states();
+		int spanIdx = spans.firstIndexAtOrBelow(clampedTop);
+		if (spanIdx >= spanCount) {
+			return;
+		}
 		BlockState def = this.defaultBlock;
 		if (!allPlainOpaque) {
-			for (int y = clampedTop; y >= clampedBottom; y--) {
-				BlockState repl = states[y - bufBaseY];
-				if (repl != null && repl != def && this.getBlockFast(lx, y, lz) == def) {
-					this.setBlock(y, repl);
+			for (int i = spanIdx; i < spanCount; i++) {
+				int sTop = Math.min(spanTopY[i], clampedTop);
+				if (sTop < clampedBottom) {
+					break;
+				}
+				int sBot = Math.max(spanBottomY[i], clampedBottom);
+				BlockState repl = spanStates[i];
+				if (repl == null) {
+					repl = fallbackState;
+				}
+				if (repl != null && repl != def) {
+					for (int y = sTop; y >= sBot; y--) {
+						if (this.getBlockFast(lx, y, lz) == def) {
+							this.setBlock(y, repl);
+						}
+					}
 				}
 			}
 			return;
 		}
 		int y = clampedTop;
-		while (y >= clampedBottom) {
+		while (y >= clampedBottom && spanIdx < spanCount) {
 			int secIdx = (y >> 4) - this.minSection;
 			if (secIdx < 0 || secIdx >= this.sectionCount) {
 				break;
@@ -298,24 +324,46 @@ public final class FastSurfaceBlockColumn implements BlockColumn {
 			LevelChunkSection section = this.sections[secIdx];
 			int secBaseY = (secIdx + this.minSection) << 4;
 			int secBottom = Math.max(clampedBottom, secBaseY);
+			while (spanIdx < spanCount && spanBottomY[spanIdx] > y) {
+				spanIdx++;
+			}
+			if (spanIdx >= spanCount) {
+				break;
+			}
 			if (!section.hasOnlyAir()) {
 				PalettedContainer<BlockState> container = section.getStates();
-				int bufOffset = secBaseY - bufBaseY;
 				if (container instanceof IPalettedContainerBulk bulk) {
 					this.ensureSecPalCache(secIdx);
-					bulk.freeterraforged$replaceColumnArray(
-						lx, lz, y - secBaseY, secBottom - secBaseY, def, states, bufOffset,
+					spanIdx = bulk.freeterraforged$replaceColumnSpans(
+						lx, lz, y, secBottom, secBaseY, def, fallbackState,
+						spanTopY, spanBottomY, spanStates, spanCount, spanIdx,
 						this.secPalOwners[secIdx], this.secPalKeys[secIdx], this.secPalIds[secIdx]
 					);
 				} else {
-					for (int yy = y; yy >= secBottom; yy--) {
-						BlockState repl = states[yy - bufBaseY];
+					while (spanIdx < spanCount) {
+						int sTop = spanTopY[spanIdx];
+						if (sTop < secBottom) {
+							break;
+						}
+						int sBot = spanBottomY[spanIdx];
+						BlockState repl = spanStates[spanIdx];
+						if (repl == null) {
+							repl = fallbackState;
+						}
 						if (repl != null && repl != def) {
-							int ly = yy & 15;
-							if (container.get(lx, ly, lz) == def) {
-								container.getAndSetUnchecked(lx, ly, lz, repl);
+							int yyTop = Math.min(sTop, y);
+							int yyBot = Math.max(sBot, secBottom);
+							for (int yy = yyTop; yy >= yyBot; yy--) {
+								int ly = yy & 15;
+								if (container.get(lx, ly, lz) == def) {
+									container.getAndSetUnchecked(lx, ly, lz, repl);
+								}
 							}
 						}
+						if (sBot < secBottom) {
+							break;
+						}
+						spanIdx++;
 					}
 				}
 			}

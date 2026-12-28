@@ -14,10 +14,15 @@ import org.jetbrains.annotations.Nullable;
 import net.minecraft.core.Holder;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.minecraft.world.level.levelgen.SurfaceRules;
+import etcodehome.freeterraforged.world.worldgen.IPalettedContainerBulk;
 import etcodehome.freeterraforged.world.worldgen.perf.WorldgenPerfTracker;
 import etcodehome.freeterraforged.world.worldgen.surface.ISurfaceContext;
 
@@ -53,6 +58,13 @@ public class FastStrataSequenceRule implements SurfaceRules.SurfaceRule {
 	private @Nullable Supplier<Holder<Biome>> lastBiomeSupplier;
 	private @Nullable Holder<Biome> lastBiome;
 	private @Nullable SurfaceRules.SurfaceRule lastCompiledBase;
+	private @Nullable ChunkBiomeLookup chunkBiomeLookup;
+	private long lastResolvedUpdateXZ = Long.MIN_VALUE;
+	private int lastResolvedX = Integer.MIN_VALUE;
+	private int lastResolvedY = Integer.MIN_VALUE;
+	private int lastResolvedZ = Integer.MIN_VALUE;
+	private @Nullable Supplier<Holder<Biome>> lastResolvedSup;
+	private @Nullable Holder<Biome> lastResolvedBiome;
 
 	public FastStrataSequenceRule(
 			SurfaceRules.Context context,
@@ -121,6 +133,60 @@ public class FastStrataSequenceRule implements SurfaceRules.SurfaceRule {
 		return this.geologyMode && !this.oreCompatibleOnly;
 	}
 
+	/**
+	 * Attaches chunk-local biome metadata for {@code SurfaceSystem.buildSurface} so vertical scans
+	 * can prove when all 8 surrounding Voronoi biome quarts match without recomputing
+	 * {@code BiomeManager.getFiddledDistance} on every Y level.
+	 */
+	public void attachChunkBiomes(ChunkAccess chunk, BiomeManager biomeManager) {
+		if (chunk == null || biomeManager == null) {
+			return;
+		}
+		if (this.chunkBiomeLookup != null && this.chunkBiomeLookup.matches(chunk, biomeManager)) {
+			return;
+		}
+		this.chunkBiomeLookup = new ChunkBiomeLookup(chunk, biomeManager);
+	}
+
+	/**
+	 * Resolves the exact biome at {@code (x, y, z)} using the attached chunk quart cache when
+	 * available, falling back to {@code biomeSup} (or {@code fallback}) on biome boundaries.
+	 */
+	public @Nullable Holder<Biome> resolveBiomeAt(
+			int x,
+			int y,
+			int z,
+			@Nullable Supplier<Holder<Biome>> biomeSup,
+			@Nullable Holder<Biome> fallback
+	) {
+		if (biomeSup == null) {
+			return fallback;
+		}
+		return this.resolveBiome(x, y, z, biomeSup);
+	}
+
+	private @Nullable Holder<Biome> resolveBiome(int x, int y, int z, Supplier<Holder<Biome>> biomeSup) {
+		long updateXZ = this.context.lastUpdateXZ;
+		if (this.lastResolvedUpdateXZ == updateXZ && this.lastResolvedY == y
+				&& this.lastResolvedX == x && this.lastResolvedZ == z
+				&& this.lastResolvedSup == biomeSup) {
+			return this.lastResolvedBiome;
+		}
+		Holder<Biome> biome = this.chunkBiomeLookup != null
+				? this.chunkBiomeLookup.getUniformBiome(x, y, z)
+				: null;
+		if (biome == null) {
+			biome = biomeSup.get();
+		}
+		this.lastResolvedUpdateXZ = updateXZ;
+		this.lastResolvedX = x;
+		this.lastResolvedY = y;
+		this.lastResolvedZ = z;
+		this.lastResolvedSup = biomeSup;
+		this.lastResolvedBiome = biome;
+		return biome;
+	}
+
 	@Override
 	public BlockState tryApply(int x, int y, int z) {
 		Supplier<Holder<Biome>> biomeSup = this.context.biome;
@@ -129,7 +195,7 @@ public class FastStrataSequenceRule implements SurfaceRules.SurfaceRule {
 		if (this.lastCheckedXZ != updateXZ) {
 			this.lastCheckedXZ = updateXZ;
 			if (biomeSup != null) {
-				resolvedBiome = biomeSup.get();
+				resolvedBiome = this.resolveBiome(x, y, z, biomeSup);
 				this.lastCheckedY = y;
 				this.lastBiomeSupplier = biomeSup;
 				if (resolvedBiome != this.lastBiome) {
@@ -181,7 +247,7 @@ public class FastStrataSequenceRule implements SurfaceRules.SurfaceRule {
 		if (this.perfStats != null) {
 			this.perfStats.strataBaseCalls++;
 		}
-		SurfaceRules.SurfaceRule baseRule = this.resolveBaseRule(biomeSup, resolvedBiome, y);
+		SurfaceRules.SurfaceRule baseRule = this.resolveBaseRule(biomeSup, resolvedBiome, x, y, z);
 		BlockState state = baseRule.tryApply(x, y, z);
 		if (this.geologyMode) {
 			if (state != null && !state.is(Blocks.STONE)
@@ -200,7 +266,9 @@ public class FastStrataSequenceRule implements SurfaceRules.SurfaceRule {
 	private SurfaceRules.SurfaceRule resolveBaseRule(
 			@Nullable Supplier<Holder<Biome>> biomeSup,
 			@Nullable Holder<Biome> alreadyResolved,
-			int y
+			int x,
+			int y,
+			int z
 	) {
 		if (this.biomePruner == null || biomeSup == null) {
 			if (this.fallbackBaseRule == null && this.unprunedBaseSource != null) {
@@ -213,7 +281,7 @@ public class FastStrataSequenceRule implements SurfaceRules.SurfaceRule {
 		if (this.lastCheckedY == y && biomeSup == this.lastBiomeSupplier && this.lastCompiledBase != null) {
 			return this.lastCompiledBase;
 		}
-		Holder<Biome> biome = alreadyResolved != null ? alreadyResolved : biomeSup.get();
+		Holder<Biome> biome = alreadyResolved != null ? alreadyResolved : this.resolveBiome(x, y, z, biomeSup);
 		this.lastCheckedY = y;
 		this.lastBiomeSupplier = biomeSup;
 		if (biome == null) {
@@ -236,6 +304,140 @@ public class FastStrataSequenceRule implements SurfaceRules.SurfaceRule {
 			this.isBadlands = true;
 		}
 		return compiled;
+	}
+
+	/**
+	 * Exact Voronoi short-circuit for {@link BiomeManager#getBiome}: if all 8 surrounding noise
+	 * biome quarts {@code [(x-2)>>2 .. +1] x [(y-2)>>2 .. +1] x [(z-2)>>2 .. +1]} hold the same
+	 * {@link Holder}, returns it directly without evaluating {@code getFiddledDistance}; otherwise
+	 * returns {@code null} so the caller falls back to {@code BiomeManager.getBiome}.
+	 */
+	private static final class ChunkBiomeLookup {
+		private static final Object MIXED = new Object();
+
+		private final ChunkAccess chunk;
+		private final BiomeManager biomeManager;
+		private final LevelChunkSection[] sections;
+		private final int chunkX;
+		private final int chunkZ;
+		private final int minSection;
+		private final int sectionCount;
+		private final int minQuartX;
+		private final int minQuartZ;
+		private final int minQuartY;
+		private final int maxQuartY;
+		private final Holder<Biome>[] sectionSingleBiome;
+		private byte @Nullable [] quadTag;
+		private Object @Nullable [] quadVal;
+
+		@SuppressWarnings("unchecked")
+		ChunkBiomeLookup(ChunkAccess chunk, BiomeManager biomeManager) {
+			this.chunk = chunk;
+			this.biomeManager = biomeManager;
+			this.sections = chunk.getSections();
+			var pos = chunk.getPos();
+			this.chunkX = pos.x;
+			this.chunkZ = pos.z;
+			this.minSection = chunk.getMinSection();
+			this.sectionCount = this.sections.length;
+			this.minQuartX = this.chunkX << 2;
+			this.minQuartZ = this.chunkZ << 2;
+			this.minQuartY = this.minSection << 2;
+			this.maxQuartY = ((this.minSection + this.sectionCount) << 2) - 1;
+			this.sectionSingleBiome = new Holder[this.sectionCount];
+			for (int i = 0; i < this.sectionCount; i++) {
+				PalettedContainerRO<Holder<Biome>> biomes = this.sections[i].getBiomes();
+				if (biomes instanceof IPalettedContainerBulk bulk) {
+					Object single = bulk.freeterraforged$getSingleValue();
+					if (single instanceof Holder<?> holder) {
+						this.sectionSingleBiome[i] = (Holder<Biome>) holder;
+					}
+				}
+			}
+		}
+
+		boolean matches(ChunkAccess chunk, BiomeManager biomeManager) {
+			return this.chunk == chunk && this.biomeManager == biomeManager;
+		}
+
+		@Nullable
+		@SuppressWarnings("unchecked")
+		Holder<Biome> getUniformBiome(int x, int y, int z) {
+			if ((x >> 4) != this.chunkX || (z >> 4) != this.chunkZ || this.sectionCount == 0) {
+				return null;
+			}
+			int qy0 = (y - 2) >> 2;
+			int qy1 = qy0 + 1;
+			int cqy0 = qy0 < this.minQuartY ? this.minQuartY : (qy0 > this.maxQuartY ? this.maxQuartY : qy0);
+			int cqy1 = qy1 < this.minQuartY ? this.minQuartY : (qy1 > this.maxQuartY ? this.maxQuartY : qy1);
+
+			int lx = x & 15;
+			int lz = z & 15;
+			if (lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13) {
+				int sec0 = (cqy0 >> 2) - this.minSection;
+				int sec1 = (cqy1 >> 2) - this.minSection;
+				Holder<Biome> b0 = this.sectionSingleBiome[sec0];
+				if (b0 != null && (sec0 == sec1 || this.sectionSingleBiome[sec1] == b0)) {
+					return b0;
+				}
+			}
+
+			int qx0Local = ((x - 2) >> 2) - this.minQuartX; // [-1..3]
+			int qz0Local = ((z - 2) >> 2) - this.minQuartZ; // [-1..3]
+			int px = qx0Local + 1; // [0..4]
+			int pz = qz0Local + 1; // [0..4]
+			Object v0 = this.quadUniform(px, pz, qx0Local, qz0Local, cqy0);
+			if (v0 == MIXED) {
+				return null;
+			}
+			if (cqy1 != cqy0) {
+				Object v1 = this.quadUniform(px, pz, qx0Local, qz0Local, cqy1);
+				if (v1 != v0) {
+					return null;
+				}
+			}
+			return (Holder<Biome>) v0;
+		}
+
+		private Object quadUniform(int px, int pz, int qx0Local, int qz0Local, int cqy) {
+			byte[] tags = this.quadTag;
+			Object[] vals = this.quadVal;
+			if (tags == null) {
+				int size = (this.sectionCount << 2) * 5;
+				tags = this.quadTag = new byte[size];
+				vals = this.quadVal = new Object[size];
+			}
+			int slot = (cqy - this.minQuartY) * 5 + pz;
+			byte tag = (byte) (px + 1);
+			if (tags[slot] == tag) {
+				return vals[slot];
+			}
+			Holder<Biome> b00 = this.noiseBiome(qx0Local, cqy, qz0Local);
+			Object result;
+			if (b00 == null
+					|| this.noiseBiome(qx0Local + 1, cqy, qz0Local) != b00
+					|| this.noiseBiome(qx0Local, cqy, qz0Local + 1) != b00
+					|| this.noiseBiome(qx0Local + 1, cqy, qz0Local + 1) != b00) {
+				result = MIXED;
+			} else {
+				result = b00;
+			}
+			tags[slot] = tag;
+			vals[slot] = result;
+			return result;
+		}
+
+		private Holder<Biome> noiseBiome(int qxLocal, int cqy, int qzLocal) {
+			if ((qxLocal & ~3) == 0 && (qzLocal & ~3) == 0) {
+				int sec = (cqy >> 2) - this.minSection;
+				Holder<Biome> single = this.sectionSingleBiome[sec];
+				if (single != null) {
+					return single;
+				}
+				return this.sections[sec].getNoiseBiome(qxLocal, cqy & 3, qzLocal);
+			}
+			return this.biomeManager.getNoiseBiomeAtQuart(this.minQuartX + qxLocal, cqy, this.minQuartZ + qzLocal);
+		}
 	}
 
 	public static SurfaceRules.RuleSource optimize(SurfaceRules.RuleSource root) {

@@ -2,7 +2,6 @@ package etcodehome.freeterraforged.world.worldgen.geology;
 
 import static org.junit.jupiter.api.Assertions.*;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.GeologySettings;
-import etcodehome.freeterraforged.world.worldgen.geology.StructuredGeology.Formation;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import org.junit.jupiter.api.BeforeAll;
@@ -44,7 +43,7 @@ class StructuredGeologyTest {
     }
 
     @Test
-    void youngerBedsTerminateAtTheErosionSurfaceAndDikesCutBothSequences() {
+    void youngerBedsTerminateAtTheErosionSurface() {
         var cover = geology(GeologySettings.DISABLED.withUnconformities(true));
         int basinX = Integer.MIN_VALUE;
         int basementColumns = 0;
@@ -62,26 +61,11 @@ class StructuredGeologyTest {
             y = Math.nextDown(boundary);
         }
         assertTrue(y > 64 && y < 140);
-        var dikes = geology(GeologySettings.DISABLED.withUnconformities(true).withIntrusions(true));
-        var hosts = geology(GeologySettings.DISABLED.withUnconformities(true));
-        boolean cutsContact = false;
-        for (int z = -1024; z <= 1024 && !cutsContact; z += 19) {
-            for (int x = -1024; x <= 1024; x += 3) {
-                if (dikes.formationAt(x, 40, z) == Formation.DIKE && dikes.formationAt(x, 155, z) == Formation.DIKE
-                    && hosts.sample(x, 40, z).type() == RockType.STONE && hosts.sample(x, 155, z).type() == RockType.CALCITE) {
-                    assertEquals(dikes.sample(x, 40, z).type(), dikes.sample(x, 155, z).type());
-                    cutsContact = true;
-                    break;
-                }
-            }
-        }
-        assertTrue(cutsContact, "A dike should cut both older and younger rock");
     }
 
     @Test
-    void realBedsTraverseFractionalContactsAndIntrusionsWithoutSkippingOrStalling() {
-        var settings = GeologySettings.DEFAULT.withFaultThrow(23.7F)
-            .withIgneous(new GeologySettings.Igneous(true, true, true, false));
+    void realBedsTraverseFractionalContactsWithoutSkippingOrStalling() {
+        var settings = GeologySettings.DEFAULT.withFaultThrow(23.7F);
         var g = StructuredGeology.create(42, 256, 64, 0.06F, 1, settings);
         for (int x = -257; x < 300; x += 19) for (int z = -129; z < 200; z += 31) {
             double y = 350.125;
@@ -101,199 +85,9 @@ class StructuredGeologyTest {
     }
 
     @Test
-    void centeredPreviewSectionsIntersectEachEnabledFormation() {
-        var settings = GeologySettings.DEFAULT.withIgneous(new GeologySettings.Igneous(true, true, true, false));
-        for (long seed : new long[]{0, 42, 58, -4182, Long.MAX_VALUE}) {
-            var g = StructuredGeology.create(seed, 889, 64, 0.06F, 1, settings);
-            int lowest = Integer.MAX_VALUE;
-            int highest = Integer.MIN_VALUE;
-            for (Formation formation : new Formation[]{Formation.PLUTON, Formation.DIAPIR, Formation.SILL}) {
-                var center = g.formationCenterNearOrigin(formation, -64, 319);
-                assertNotNull(center, formation + " at seed " + seed);
-                assertEquals(formation, g.formationAt(center.x(), center.y(), center.z()));
-                lowest = Math.min(lowest, center.y());
-                highest = Math.max(highest, center.y());
-                int bottom = Math.clamp(center.y() - 96, -64, 128);
-                int pixels = 0;
-                for (int column = 0; column < 384; column++) {
-                    int x = center.x() + column - 192;
-                    for (int y = bottom; y < bottom + 192; y++) {
-                        if (g.formationAt(x, y, center.z()) == formation) pixels++;
-                    }
-                }
-                assertTrue(pixels >= 80, formation + " should be visible in the cross-section for seed " + seed + ": " + pixels);
-            }
-            assertTrue(highest - lowest >= 36, "The formation views should cover different elevations for seed " + seed);
-        }
-    }
-
-    @Test
-    void diapirCrossSectionHasABroadHeadAndLeaningFeeder() {
-        var settings = GeologySettings.DISABLED.withIgneous(GeologySettings.Igneous.NONE.withDiapirs(true));
-        var g = geology(settings);
-        var center = g.formationCenterNearOrigin(Formation.DIAPIR, -64, 319);
-        assertNotNull(center);
-        int headWidth = 0;
-        int feederWidth = 0;
-        int headX = 0;
-        int feederX = 0;
-        for (int x = center.x() - 180; x <= center.x() + 180; x++) {
-            if (g.formationAt(x, center.y() + 56, center.z()) == Formation.DIAPIR) {
-                headWidth++;
-                headX += x;
-            }
-            if (g.formationAt(x, center.y() - 44, center.z()) == Formation.DIAPIR) {
-                feederWidth++;
-                feederX += x;
-            }
-        }
-        assertTrue(feederWidth > 40);
-        assertTrue(headWidth > feederWidth * 1.4);
-        assertTrue(Math.abs((double) headX / headWidth - (double) feederX / feederWidth) > 16);
-    }
-
-    @Test
-    void magmaAltersItsCountryRock() {
-        GeologySampler limestone = (x, y, z) -> new RockSample(RockType.LIMESTONE, Double.NEGATIVE_INFINITY);
-        var settings = GeologySettings.DISABLED.withIgneous(GeologySettings.Igneous.NONE.withPlutons(true));
-        var geology = new StructuredGeology(limestone, limestone, 42, 889, 64, settings);
-        var center = geology.formationCenterNearOrigin(Formation.PLUTON, -64, 384);
-        assertNotNull(center);
-        int aureoles = 0;
-        for (int x = center.x() - 240; x <= center.x() + 240; x += 2) {
-            for (int y = center.y() - 140; y <= center.y() + 140; y += 2) {
-                var formation = geology.formationAt(x, y, center.z());
-                var rock = geology.sample(x, y, center.z()).type();
-                if (formation == Formation.AUREOLE) {
-                    assertEquals(RockType.MARBLE, rock);
-                    aureoles++;
-                } else if (formation == null) {
-                    assertEquals(RockType.LIMESTONE, rock);
-                }
-            }
-        }
-        assertTrue(aureoles > 50);
-    }
-
-    @Test
-    void dikesMeetSillsAtSharedMagmaSites() {
-        var sills = GeologySettings.DISABLED.withIgneous(GeologySettings.Igneous.NONE.withSills(true));
-        var sheets = StructuredGeology.create(42, 889, 64, 0.06F, 1, sills);
-        var combined = StructuredGeology.create(42, 889, 64, 0.06F, 1, sills.withIntrusions(true));
-        var center = sheets.formationCenterNearOrigin(Formation.SILL, -64, 384);
-        assertNotNull(center);
-        int connections = 0;
-        for (int x = center.x() - 160; x <= center.x() + 160; x++) {
-            for (int y = center.y() - 48; y <= center.y() + 48; y++) {
-                if (sheets.formationAt(x, y, center.z()) == Formation.SILL
-                    && combined.formationAt(x, y, center.z()) == Formation.DIKE) connections++;
-            }
-        }
-        assertTrue(connections > 10, "Dike and sill should intersect in the same section");
-    }
-
-    @Test
-    void magmatismHasQuietRegionsAndUpliftExposesHighPlutons() {
-        var settings = GeologySettings.DEFAULT.withIgneous(new GeologySettings.Igneous(true, true, true, false));
-        var geology = StructuredGeology.create(42, 889, 64, 0.06F, 1, settings);
-        var magma = new IgneousFormations(42, 64, 889, settings.igneous());
-        int spacing = magma.spacingFor(Formation.PLUTON);
-        int lowPlutons = 0, highPlutons = 0, quietSites = 0;
-        for (int x = -12_000; x <= 12_000; x += spacing) {
-            for (int z = -12_000; z <= 12_000; z += spacing) {
-                var site = magma.siteAt(Formation.PLUTON, x, z);
-                if (!magma.active(site)) {
-                    quietSites++;
-                    assertNotEquals(Formation.PLUTON, geology.formationAt(site.x(), 128, site.z()));
-                    continue;
-                }
-                if (geology.formationAt(site.x(), 96, site.z()) == Formation.PLUTON) lowPlutons++;
-                if (geology.formationAt(site.x(), 320, site.z()) == Formation.PLUTON) highPlutons++;
-            }
-        }
-        assertTrue(quietSites > 100 && lowPlutons > 100 && highPlutons > 10,
-            "quiet=" + quietSites + ", low=" + lowPlutons + ", high=" + highPlutons);
-    }
-
-    @Test
-    void laccolithLiftsTheSameMarkerBedAndTapersBackIntoTheHost() {
-        var settings = GeologySettings.DISABLED;
-        var options = settings.igneous().withSills(true);
-        var host = StructuredGeology.create(42, 256, 64, 0.06F, 1, settings);
-        var intruded = StructuredGeology.create(42, 256, 64, 0.06F, 1, settings.withIgneous(options));
-        var magma = new IgneousFormations(42, 64, 256, options);
-        int spacing = magma.spacingFor(Formation.SILL);
-        for (int gridX = -6; gridX <= 6; gridX++) {
-            var site = magma.siteAt(Formation.SILL, gridX * spacing, 0);
-            if (!magma.active(site)) continue;
-            var marker = host.bedding(site.x(), 290, site.z());
-            var uplifted = intruded.matchingBedding(site.x(), site.z(), marker);
-            assertNotNull(uplifted);
-            assertTrue(uplifted.lowerY() - marker.lowerY() > 20);
-            assertEquals(marker.upperY() - marker.lowerY(), uplifted.upperY() - uplifted.lowerY(), 1e-9);
-            int outside = spacing / 2 - 8;
-            for (int dx : new int[]{-outside, outside}) {
-                var original = host.matchingBedding(site.x() + dx, site.z(), marker);
-                assertEquals(original, intruded.matchingBedding(site.x() + dx, site.z(), uplifted));
-            }
-            assertEquals(uplifted, intruded.bedding(site.x(), (uplifted.lowerY() + uplifted.upperY()) * 0.5, site.z()));
-            return;
-        }
-        fail("Expected an active sill site along the sample line");
-    }
-
-    @Test
-    void faultConnectorJoinsSillSegmentsOnDifferentBeds() {
-        var options = GeologySettings.DISABLED.igneous().withSills(true);
-        var magma = new IgneousFormations(42, 64, 256, options);
-        int spacing = magma.spacingFor(Formation.SILL);
-        var bedrock = StructuredGeology.create(42, 256, 64, 0, 0, GeologySettings.DISABLED);
-        for (int gridX = -8; gridX <= 8; gridX++) {
-            var site = magma.siteAt(Formation.SILL, gridX * spacing, 0);
-            if (!magma.active(site) || site.value(23) <= -0.25) continue;
-            IgneousFormations.FaultField fault = (x, z) -> (x - site.x()) * 0.01;
-            var left = magma.column(bedrock, site.x() - 5, site.z(), -12,
-                Double.POSITIVE_INFINITY, fault, false);
-            var right = magma.column(bedrock, site.x() + 5, site.z(), 12,
-                Double.POSITIVE_INFINITY, fault, false);
-            var atFault = magma.column(bedrock, site.x(), site.z(), 12,
-                Double.POSITIVE_INFINITY, fault, false);
-            assertTrue(right.dome().floor() - left.dome().floor() > 24);
-            assertTrue(atFault.intervals().stream().anyMatch(interval -> interval.formation() == Formation.SILL
-                && interval.contains((left.dome().floor() + right.dome().floor()) * 0.5)));
-            return;
-        }
-        fail("Expected an active sill with a fault connector");
-    }
-
-    @Test
-    void regionalEventsOffsetOldDikesAndClipTheirBakedMarginsBelowTheCover() {
-        var options = GeologySettings.DISABLED.igneous().withRegionalHistory(true);
-        var magma = new IgneousFormations(42, 64, 256, options);
-        int spacing = magma.spacingFor(Formation.DIKE);
-        var seen = java.util.EnumSet.noneOf(IgneousFormations.Age.class);
-        for (int gridX = -24; gridX <= 24; gridX++) {
-            var site = magma.siteAt(Formation.DIKE, gridX * spacing, 0);
-            var age = magma.age(site, 701);
-            if (!magma.active(site) || !seen.add(age)) continue;
-            var neutral = magma.column(OLD, site.x(), site.z(), 0, Double.POSITIVE_INFINITY, (x, z) -> 0, true);
-            var shifted = magma.column(OLD, site.x(), site.z(), 16, Double.POSITIVE_INFINITY, (x, z) -> 0, true);
-            for (int index = 0; index < neutral.intervals().size(); index++) {
-                double throwAmount = age == IgneousFormations.Age.AFTER_FAULT ? 0 : 16;
-                assertEquals(neutral.intervals().get(index).top() + throwAmount, shifted.intervals().get(index).top());
-            }
-            var erosionSurface = magma.column(OLD, site.x(), site.z(), 0, 60, (x, z) -> 0, true);
-            assertEquals(age == IgneousFormations.Age.BEFORE_COVER,
-                erosionSurface.intervals().stream().noneMatch(interval -> interval.top() > 60));
-        }
-        assertEquals(java.util.EnumSet.allOf(IgneousFormations.Age.class), seen);
-    }
-
-    @Test
-    void volcanoFieldInterleavesVolcanicStrataAndCutsRadialDikesWithBakedMargins() {
+    void volcanoFieldInterleavesVolcanicStrataAcrossApron() {
         var volcano = VolcanoField.of(java.util.List.of(new VolcanoField.Volcano(0, 0, 1200, 777L)));
-        var settings = GeologySettings.DISABLED.withIntrusions(true)
-            .withIgneous(GeologySettings.Igneous.NONE.withSills(true));
+        var settings = GeologySettings.DISABLED;
         // Force carbonate shelf outside the volcano so the sedimentary -> volcanic transition is unambiguous.
         for (var seq : RegionalSequence.values()) {
             if (seq == RegionalSequence.CARBONATE_SHELF || seq.isVolcanic() || seq.isBiomeDriven()) continue;
@@ -323,19 +117,6 @@ class StructuredGeologyTest {
         }
         assertTrue(volcanicBeds > 5 && sedBeds > 5,
             "Volcano apron should interleave sedimentary and volcanic beds: volcanic=" + volcanicBeds + ", sed=" + sedBeds);
-
-        // Radial dikes and baked aureoles should cut around a ring at r = 700 (~3 block arc step).
-        int dikeHits = 0, aureoleHits = 0;
-        for (int step = 0; step < 1440; step++) {
-            double rad = Math.toRadians(step * 0.25);
-            int x = (int) Math.round(Math.cos(rad) * 700);
-            int z = (int) Math.round(Math.sin(rad) * 700);
-            var f = g.formationAt(x, 80, z);
-            if (f == Formation.DIKE) dikeHits++;
-            else if (f == Formation.AUREOLE) aureoleHits++;
-        }
-        assertTrue(dikeHits > 15 && aureoleHits > 20,
-            "Volcano ring should be cut by radial dikes and baked aureoles: dikes=" + dikeHits + ", aureoles=" + aureoleHits);
     }
 
     @Test

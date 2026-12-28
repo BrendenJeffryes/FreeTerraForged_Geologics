@@ -221,6 +221,7 @@ abstract class MixinSurfaceSystem {
 	private int freeterraforged$fastBuildSurfaceColumn(
 		ChunkAccess chunk,
 		Operation<Integer> original,
+		@Local(argsOnly = true) BiomeManager biomeManager,
 		@Local(argsOnly = true) WorldGenerationContext context,
 		@Local BlockColumn rawBlockColumn,
 		@Local SurfaceRules.Context ruleContext,
@@ -231,6 +232,7 @@ abstract class MixinSurfaceSystem {
 		if (WorldgenFastPathHooks.isFastSurfaceEnabled()
 				&& rawBlockColumn instanceof FastSurfaceBlockColumn blockColumn
 				&& surfaceRule instanceof FastStrataSequenceRule fastRule) {
+			fastRule.attachChunkBiomes(chunk, biomeManager);
 			int x = blockColumn.columnX();
 			int z = blockColumn.columnZ();
 			int lx = x & 15;
@@ -331,7 +333,7 @@ abstract class MixinSurfaceSystem {
 			ruleContext.updateY(stoneDepthAbove, depthBelow, waterHeight, x, y, z);
 			if (!checkedBadlands) {
 				checkedBadlands = true;
-				Holder<Biome> firstBiome = ruleContext.biome != null ? ruleContext.biome.get() : topBiome;
+				Holder<Biome> firstBiome = fastRule.resolveBiomeAt(x, y, z, ruleContext.biome, topBiome);
 				columnIsBadlands = firstBiome != null && firstBiome.is(BiomeTags.IS_BADLANDS);
 			}
 			if (blockState != defBlock) {

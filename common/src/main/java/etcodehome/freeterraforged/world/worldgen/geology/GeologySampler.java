@@ -2,7 +2,6 @@ package etcodehome.freeterraforged.world.worldgen.geology;
 
 import etcodehome.freeterraforged.world.worldgen.cell.Cell;
 import etcodehome.freeterraforged.world.worldgen.surface.rule.GeologicalSurfaceRules;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
@@ -60,11 +59,10 @@ public interface GeologySampler {
     }
 
     /**
-     * Fills {@code out[y - outBaseY]} for every integer {@code y} in {@code [bottomY..topY]} with the
-     * resolved geological {@link BlockState} (using {@code fallbackState} if null). Returns true if any
-     * entry in {@code [bottomY..topY]} resolved to {@link Blocks#GRAVEL} so callers can check support.
+     * Appends descending contiguous {@code [bottomY..topY]} spans to {@code out} with the
+     * resolved geological {@link BlockState} (using {@code fallbackState} if null).
      */
-    default boolean fillColumnSpan(
+    default void fillColumnSpan(
             int x,
             int z,
             int topY,
@@ -74,10 +72,8 @@ public interface GeologySampler {
             float mesaWeight,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
-        boolean anyGravel = false;
         int curTop = topY;
         while (curTop >= bottomY) {
             RockSample sample = this.sample(x, curTop, z, cell, terrainScale, mesaWeight);
@@ -85,27 +81,12 @@ public interface GeologySampler {
             if (material == null) {
                 material = fallbackState;
             }
-            if (material != null && material.is(Blocks.GRAVEL)) {
-                anyGravel = true;
-            }
             double lowerBound = sample.lowerBoundaryY();
-            int spanBottom;
-            if (Double.isFinite(lowerBound)) {
-                int ceilLower = (int) Math.ceil(lowerBound);
-                if ((double) ceilLower < lowerBound) {
-                    ceilLower++;
-                }
-                spanBottom = Math.max(bottomY, Math.min(curTop, ceilLower));
-            } else {
-                spanBottom = bottomY;
-            }
-            int hi = curTop - outBaseY;
-            int lo = spanBottom - outBaseY;
-            for (int i = lo; i <= hi; i++) {
-                out[i] = material;
-            }
+            int spanBottom = Double.isFinite(lowerBound)
+                ? LayeredGeology.clampWorldLower(lowerBound, bottomY, curTop)
+                : bottomY;
+            out.add(curTop, spanBottom, material);
             curTop = spanBottom - 1;
         }
-        return anyGravel;
     }
 }

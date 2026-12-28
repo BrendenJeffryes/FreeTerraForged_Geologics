@@ -6,7 +6,6 @@ import etcodehome.freeterraforged.data.worldgen.preset.settings.RegionalPalette;
 import etcodehome.freeterraforged.world.worldgen.surface.rule.GeologicalSurfaceRules;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
@@ -182,29 +181,26 @@ public final class LayeredGeology implements GeologySampler {
     }
 
     /**
-     * Zero-allocation top-down band sweep populating {@code out[y - outBaseY]} for every integer
-     * {@code y} in {@code [bottomY..topY]}. Bit-for-bit identical to calling {@link #sample} per Y
-     * with world translation {@code (localY + displacement) + activeLift}.
+     * Zero-allocation top-down band sweep appending descending spans to {@code out} for
+     * {@code [bottomY..topY]}. Bit-for-bit identical to calling {@link #sample} per Y
+     * with world translation {@code localY + displacement}.
      */
-    boolean fillLayeredSpan(
+    void fillLayeredSpan(
             int x,
             int z,
             int topY,
             int bottomY,
             double displacement,
-            double activeLift,
             float cliffExposure,
             float mesaWeight,
-            boolean baked,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
         if (topY < bottomY) {
-            return false;
+            return;
         }
-        float clampedMesa = Math.clamp(mesaWeight, 0.0F, 1.0F);
+        float clampedMesa = mesaWeight <= 0.0F ? 0.0F : (mesaWeight >= 1.0F ? 1.0F : mesaWeight);
         WorkerState worker = this.cache.get();
         ColumnCache cache = this.column(worker, x, z, clampedMesa);
         if (cache.cliffExposure != cliffExposure) {
@@ -214,45 +210,43 @@ public final class LayeredGeology implements GeologySampler {
         }
         if (this.stratigraphy != Stratigraphy.LEGACY) {
             if (cache.provinceCount == 1) {
-                return this.fillLayeredSpanSingleProvince(
-                    worker, cache, topY, bottomY, displacement, activeLift,
-                    cliffExposure, baked, oreCompatibleOnly, fallbackState, out, outBaseY
+                this.fillLayeredSpanSingleProvince(
+                    worker, cache, topY, bottomY, displacement,
+                    cliffExposure, oreCompatibleOnly, fallbackState, out
                 );
+                return;
             }
-            return this.fillLayeredSpanMultiProvince(
-                worker, cache, topY, bottomY, displacement, activeLift,
-                cliffExposure, baked, oreCompatibleOnly, fallbackState, out, outBaseY
+            this.fillLayeredSpanMultiProvince(
+                worker, cache, topY, bottomY, displacement,
+                cliffExposure, oreCompatibleOnly, fallbackState, out
             );
+            return;
         }
-        return this.fillLayeredSpanLegacy(
-            worker, cache, topY, bottomY, displacement, activeLift,
-            baked, oreCompatibleOnly, fallbackState, out, outBaseY
+        this.fillLayeredSpanLegacy(
+            worker, cache, topY, bottomY, displacement,
+            oreCompatibleOnly, fallbackState, out
         );
     }
 
-    private boolean fillLayeredSpanLegacy(
+    private void fillLayeredSpanLegacy(
             WorkerState worker,
             ColumnCache cache,
             int topY,
             int bottomY,
             double displacement,
-            double activeLift,
-            boolean baked,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
-        boolean shifted = displacement != 0.0 || activeLift != 0.0;
-        boolean anyGravel = false;
+        boolean shifted = displacement != 0.0;
         int curY = topY;
         while (curY >= bottomY) {
             double localTop = shifted
-                ? Math.nextUp(Math.nextUp((double) curY) - activeLift - displacement)
+                ? Math.nextUp(Math.nextUp((double) curY) - displacement)
                 : (double) curY;
             long band = this.bandAt(cache, localTop);
             double base = cache.reference + band * this.bandHeight;
-            if ((base + displacement) + activeLift > (double) curY) {
+            if (base + displacement > (double) curY) {
                 band--;
                 base = cache.reference + band * this.bandHeight;
             }
@@ -262,8 +256,7 @@ public final class LayeredGeology implements GeologySampler {
             double[] offsets = cache.offsets;
             for (int bed = BED_COUNT - 1; bed >= 0 && curY >= bottomY; bed--) {
                 double bedLower = base + offsets[bed];
-                double wBedLower = (bedLower + displacement) + activeLift;
-                if (wBedLower > (double) curY) {
+                if (bedLower + displacement > (double) curY) {
                     continue;
                 }
                 boolean isGravelBed = bed == cache.gravelBed;
@@ -277,72 +270,58 @@ public final class LayeredGeology implements GeologySampler {
                 boolean hasLens = lensType != null && lensThick > 1e-5;
                 double hostLower = hasLens ? accTop + lensThick : accTop;
 
-                BlockState hostMat = resolveState(cache.types[bed], cache.hostBlocks[bed], baked, oreCompatibleOnly, fallbackState);
-                BlockState lensMat = hasLens ? resolveState(lensType, cache.lensBlocks[bed], baked, oreCompatibleOnly, fallbackState) : null;
+                BlockState hostMat = resolveState(cache.types[bed], cache.hostBlocks[bed], oreCompatibleOnly, fallbackState);
+                BlockState lensMat = hasLens ? resolveState(lensType, cache.lensBlocks[bed], oreCompatibleOnly, fallbackState) : null;
                 BlockState accentMat = hasAccent
-                    ? resolveState(accentType, isGravelBed ? null : cache.contrastBlocks[bed], baked, oreCompatibleOnly, fallbackState) : null;
-                if (isGravel(hostMat) || isGravel(lensMat) || isGravel(accentMat)) anyGravel = true;
+                    ? resolveState(accentType, isGravelBed ? null : cache.contrastBlocks[bed], oreCompatibleOnly, fallbackState) : null;
                 curY = writeBedSubLayers(
-                    curY, bottomY, displacement, activeLift, bedLower, accTop, hostLower,
-                    hostMat, lensMat, accentMat, out, outBaseY
+                    curY, bottomY, displacement, bedLower, accTop, hostLower,
+                    hostMat, lensMat, accentMat, out
                 );
             }
         }
-        return anyGravel;
     }
 
     /**
      * Ultra-fast band sweep for single-province non-legacy columns.
      * Reuses a chunk-coherent {@link BandTemplate} cached per {@code (province, sequence, band)}.
      */
-    private boolean fillLayeredSpanSingleProvince(
+    private void fillLayeredSpanSingleProvince(
             WorkerState worker,
             ColumnCache cache,
             int topY,
             int bottomY,
             double displacement,
-            double activeLift,
             float cliffExposure,
-            boolean baked,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
         long province = cache.provinces[0];
         RegionalSequence sequence = cache.sequences[0];
-        boolean shifted = displacement != 0.0 || activeLift != 0.0;
-        boolean anyGravel = false;
-        BlockState gravelState = resolveState(RockType.GRAVEL, null, baked, oreCompatibleOnly, fallbackState);
+        boolean shifted = displacement != 0.0;
+        BlockState gravelState = resolveState(RockType.GRAVEL, null, oreCompatibleOnly, fallbackState);
         int curY = topY;
         while (curY >= bottomY) {
             double localTop = shifted
-                ? Math.nextUp(Math.nextUp((double) curY) - activeLift - displacement)
+                ? Math.nextUp(Math.nextUp((double) curY) - displacement)
                 : (double) curY;
             long band = this.bandAt(cache, localTop);
             double base = cache.reference + band * this.bandHeight;
-            if ((base + displacement) + activeLift > (double) curY) {
+            if (base + displacement > (double) curY) {
                 band--;
                 base = cache.reference + band * this.bandHeight;
             }
             SeamBandInfo seam = worker.seamBand(band, this.seed, this.regionalBeds, this.layers.contrastFrequency());
             BandTemplate tpl = worker.bandTemplate(this, seam, province, sequence, band, oreCompatibleOnly);
-            int nextY = this.fillBandSingle(
-                worker, cache, seam, tpl, base, curY, bottomY, displacement, activeLift,
-                cliffExposure, baked, oreCompatibleOnly, fallbackState, gravelState, out, outBaseY
+            curY = this.fillBandSingle(
+                cache, seam, tpl, base, curY, bottomY, displacement,
+                cliffExposure, fallbackState, gravelState, out
             );
-            if (nextY == Integer.MIN_VALUE) {
-                anyGravel = true;
-                curY = worker.lastNextY;
-            } else {
-                curY = nextY;
-            }
         }
-        return anyGravel;
     }
 
     private int fillBandSingle(
-            WorkerState worker,
             ColumnCache cache,
             SeamBandInfo seam,
             BandTemplate tpl,
@@ -350,14 +329,10 @@ public final class LayeredGeology implements GeologySampler {
             int curY,
             int bottomY,
             double displacement,
-            double activeLift,
             float cliffExposure,
-            boolean baked,
-            boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
             @Nullable BlockState gravelState,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
         double lensStrength = cache.lensStrength;
         double maxLensThick = this.layers.lensThickness();
@@ -366,11 +341,9 @@ public final class LayeredGeology implements GeologySampler {
         double[] offsets = tpl.offsets;
         int gravelBed = tpl.gravelBed;
         double seamNoise = Double.NaN;
-        boolean anyGravel = false;
         for (int bed = BED_COUNT - 1; bed >= 0 && curY >= bottomY; bed--) {
             double bedLower = base + offsets[bed];
-            double wBedLower = (bedLower + displacement) + activeLift;
-            if (wBedLower > (double) curY) {
+            if (bedLower + displacement > (double) curY) {
                 continue;
             }
             double bedHeight = offsets[bed + 1] - offsets[bed];
@@ -378,13 +351,13 @@ public final class LayeredGeology implements GeologySampler {
             BlockState accentMat = null;
             if (bed == gravelBed) {
                 if (Double.isNaN(seamNoise)) seamNoise = seam.noise96(cache);
-                double envelope = Math.clamp(0.4 + 1.6 * seamNoise, 0.0, 1.0);
+                double envelope = clamp01(0.4 + 1.6 * seamNoise);
                 accentThick = Math.min(envelope * gravelSetting, Math.max(0.0, bedHeight - 1.0));
                 accentMat = gravelState;
             } else if (tpl.hasContrast[bed]) {
                 if (Double.isNaN(seamNoise)) seamNoise = seam.noise96(cache);
                 accentThick = computeContrastThickness(seamNoise, bed == seam.markerBed, bedHeight, contrastWidth, cliffExposure);
-                accentMat = tpl.contrastState(bed, baked, oreCompatibleOnly, fallbackState);
+                accentMat = tpl.contrastState(bed, fallbackState);
             }
             double accTop = (accentMat != null && accentThick > 1e-5) ? bedLower + accentThick : bedLower;
             double lensThick = 0.0;
@@ -392,23 +365,16 @@ public final class LayeredGeology implements GeologySampler {
             if (tpl.hasLensCandidate[bed] && lensStrength > 1e-5) {
                 lensThick = computeLensThickness(seam.noise120(cache, bed), lensStrength, maxLensThick, bedHeight, accentThick);
                 if (lensThick > 1e-5) {
-                    lensMat = tpl.lensState(bed, baked, oreCompatibleOnly, fallbackState);
+                    lensMat = tpl.lensState(bed, fallbackState);
                 }
             }
-            BlockState hostMat = tpl.hostState(bed, baked, oreCompatibleOnly, fallbackState);
-            if ((bed == gravelBed && accentThick > 1e-5) || tpl.anyNonSeamGravel) {
-                anyGravel |= isGravel(hostMat) || (lensMat != null && isGravel(lensMat)) || (accentMat != null && isGravel(accentMat));
-            }
+            BlockState hostMat = tpl.hostState(bed, fallbackState);
             curY = writeBedSubLayers(
-                curY, bottomY, displacement, activeLift, bedLower, accTop,
+                curY, bottomY, displacement, bedLower, accTop,
                 lensMat != null ? accTop + lensThick : accTop,
                 hostMat, lensMat, accentMat != null && accentThick > 1e-5 ? accentMat : null,
-                out, outBaseY
+                out
             );
-        }
-        if (anyGravel) {
-            worker.lastNextY = curY;
-            return Integer.MIN_VALUE;
         }
         return curY;
     }
@@ -418,24 +384,20 @@ public final class LayeredGeology implements GeologySampler {
      * transitions, and badlands blend zones). Split into small C2-friendly methods so HotSpot
      * compiles and inlines immediately even during cold startup.
      */
-    private boolean fillLayeredSpanMultiProvince(
+    private void fillLayeredSpanMultiProvince(
             WorkerState worker,
             ColumnCache cache,
             int topY,
             int bottomY,
             double displacement,
-            double activeLift,
             float cliffExposure,
-            boolean baked,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
         int pCount = cache.provinceCount;
-        boolean shifted = displacement != 0.0 || activeLift != 0.0;
-        boolean anyGravel = false;
-        BlockState gravelState = resolveState(RockType.GRAVEL, null, baked, oreCompatibleOnly, fallbackState);
+        boolean shifted = displacement != 0.0;
+        BlockState gravelState = resolveState(RockType.GRAVEL, null, oreCompatibleOnly, fallbackState);
         cache.ensureNoise24();
         BandTemplate[] tpls = worker.scratchTemplates;
         double[] offsets = worker.scratchOffsets;
@@ -444,28 +406,21 @@ public final class LayeredGeology implements GeologySampler {
         int curY = topY;
         while (curY >= bottomY) {
             double localTop = shifted
-                ? Math.nextUp(Math.nextUp((double) curY) - activeLift - displacement)
+                ? Math.nextUp(Math.nextUp((double) curY) - displacement)
                 : (double) curY;
             long band = this.bandAt(cache, localTop);
             double base = cache.reference + band * this.bandHeight;
-            if ((base + displacement) + activeLift > (double) curY) {
+            if (base + displacement > (double) curY) {
                 band--;
                 base = cache.reference + band * this.bandHeight;
             }
             SeamBandInfo seam = worker.seamBand(band, this.seed, this.regionalBeds, this.layers.contrastFrequency());
             this.prepareMultiBandTemplates(worker, cache, seam, band, pCount, oreCompatibleOnly, tpls, offsets);
-            int nextY = this.fillBandMulti(
-                worker, cache, seam, tpls, offsets, base, curY, bottomY, displacement, activeLift,
-                cliffExposure, baked, oreCompatibleOnly, fallbackState, gravelState, out, outBaseY
+            curY = this.fillBandMulti(
+                worker, cache, seam, tpls, offsets, base, curY, bottomY, displacement,
+                cliffExposure, fallbackState, gravelState, out
             );
-            if (nextY == Integer.MIN_VALUE) {
-                anyGravel = true;
-                curY = worker.lastNextY;
-            } else {
-                curY = nextY;
-            }
         }
-        return anyGravel;
     }
 
     private void prepareMultiBandTemplates(
@@ -518,14 +473,10 @@ public final class LayeredGeology implements GeologySampler {
             int curY,
             int bottomY,
             double displacement,
-            double activeLift,
             float cliffExposure,
-            boolean baked,
-            boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
             @Nullable BlockState gravelState,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
         double lensStrength = cache.lensStrength;
         double maxLensThick = this.layers.lensThickness();
@@ -537,11 +488,9 @@ public final class LayeredGeology implements GeologySampler {
         seam.ensureNoise24(cache);
         double seamNoise = Double.NaN;
         int computedMask = 0;
-        boolean anyGravel = false;
         for (int bed = BED_COUNT - 1; bed >= 0 && curY >= bottomY; bed--) {
             double bedLower = base + offsets[bed];
-            double wBedLower = (bedLower + displacement) + activeLift;
-            if (wBedLower > (double) curY) {
+            if (bedLower + displacement > (double) curY) {
                 continue;
             }
             int bedBit = 1 << bed;
@@ -578,13 +527,13 @@ public final class LayeredGeology implements GeologySampler {
             BlockState accentMat = null;
             if (isGravelBed) {
                 if (Double.isNaN(seamNoise)) seamNoise = seam.noise96(cache);
-                double envelope = Math.clamp(0.4 + 1.6 * seamNoise, 0.0, 1.0);
+                double envelope = clamp01(0.4 + 1.6 * seamNoise);
                 accentThick = Math.min(envelope * gravelSetting, Math.max(0.0, bedHeight - 1.0));
                 accentMat = gravelState;
             } else if (needContrast && unitContact) {
                 if (Double.isNaN(seamNoise)) seamNoise = seam.noise96(cache);
                 accentThick = computeContrastThickness(seamNoise, bed == markerBed, bedHeight, contrastWidth, cliffExposure);
-                accentMat = tpl.contrastState(bed, baked, oreCompatibleOnly, fallbackState);
+                accentMat = tpl.contrastState(bed, fallbackState);
             }
             double accTop = (accentMat != null && accentThick > 1e-5) ? bedLower + accentThick : bedLower;
             double lensThick = 0.0;
@@ -592,30 +541,27 @@ public final class LayeredGeology implements GeologySampler {
             if (needLens && unitContact) {
                 lensThick = computeLensThickness(seam.noise120(cache, bed), lensStrength, maxLensThick, bedHeight, accentThick);
                 if (lensThick > 1e-5) {
-                    lensMat = tpl.lensState(bed, baked, oreCompatibleOnly, fallbackState);
+                    lensMat = tpl.lensState(bed, fallbackState);
                 }
             }
-            BlockState hostMat = tpl.hostState(bed, baked, oreCompatibleOnly, fallbackState);
-            if ((isGravelBed && accentThick > 1e-5) || tpl.anyNonSeamGravel) {
-                anyGravel |= isGravel(hostMat) || (lensMat != null && isGravel(lensMat)) || (accentMat != null && isGravel(accentMat));
-            }
+            BlockState hostMat = tpl.hostState(bed, fallbackState);
             curY = writeBedSubLayers(
-                curY, bottomY, displacement, activeLift, bedLower, accTop,
+                curY, bottomY, displacement, bedLower, accTop,
                 lensMat != null ? accTop + lensThick : accTop,
                 hostMat, lensMat, accentMat != null && accentThick > 1e-5 ? accentMat : null,
-                out, outBaseY
+                out
             );
-        }
-        if (anyGravel) {
-            worker.lastNextY = curY;
-            return Integer.MIN_VALUE;
         }
         return curY;
     }
 
+    private static double clamp01(double v) {
+        return v <= 0.0 ? 0.0 : (v >= 1.0 ? 1.0 : v);
+    }
+
     private static double computeContrastThickness(
             double seamNoise, boolean isMarker, double bedHeight, double contrastWidth, float cliffExposure) {
-        double seamEnvelope = Math.clamp(0.75 + 1.6 * seamNoise, 0.0, 1.0);
+        double seamEnvelope = clamp01(0.75 + 1.6 * seamNoise);
         double available = Math.max(0.0, bedHeight - 1.0);
         double thickness = (isMarker ? 0.5 + 0.5 * seamEnvelope : seamEnvelope) * Math.min(contrastWidth, available);
         if (thickness > 0.0 && cliffExposure > 0.0F) {
@@ -627,7 +573,7 @@ public final class LayeredGeology implements GeologySampler {
 
     private static double computeLensThickness(
             double lensNoise, double lensStrength, double maxLensThick, double bedHeight, double accentThick) {
-        double lensShape = Math.clamp(lensNoise * 2.5 - 0.15, 0.0, 1.0);
+        double lensShape = clamp01(lensNoise * 2.5 - 0.15);
         if (lensShape <= 1e-5) {
             return 0.0;
         }
@@ -640,75 +586,60 @@ public final class LayeredGeology implements GeologySampler {
             int curY,
             int bottomY,
             double displacement,
-            double activeLift,
             double bedLower,
             double accTop,
             double hostLower,
             @Nullable BlockState hostMat,
             @Nullable BlockState lensMat,
             @Nullable BlockState accentMat,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
-        double wHostLower = (hostLower + displacement) + activeLift;
+        double wHostLower = hostLower + displacement;
         if (wHostLower <= (double) curY) {
             int yLo = clampWorldLower(wHostLower, bottomY, curY);
-            fillArray(out, yLo - outBaseY, curY - outBaseY, hostMat);
+            out.add(curY, yLo, hostMat);
             curY = yLo - 1;
             if (curY < bottomY) return curY;
         }
         if (lensMat != null) {
-            double wAccTop = (accTop + displacement) + activeLift;
+            double wAccTop = accTop + displacement;
             if (wAccTop <= (double) curY) {
                 int yLo = clampWorldLower(wAccTop, bottomY, curY);
-                fillArray(out, yLo - outBaseY, curY - outBaseY, lensMat);
+                out.add(curY, yLo, lensMat);
                 curY = yLo - 1;
                 if (curY < bottomY) return curY;
             }
         }
         if (accentMat != null) {
-            double wBedLower = (bedLower + displacement) + activeLift;
+            double wBedLower = bedLower + displacement;
             if (wBedLower <= (double) curY) {
                 int yLo = clampWorldLower(wBedLower, bottomY, curY);
-                fillArray(out, yLo - outBaseY, curY - outBaseY, accentMat);
+                out.add(curY, yLo, accentMat);
                 curY = yLo - 1;
             }
         }
         return curY;
     }
 
-    private static boolean isGravel(@Nullable BlockState state) {
-        return state != null && state.is(Blocks.GRAVEL);
-    }
-
-    private static int clampWorldLower(double worldLower, int minY, int maxY) {
-        int yLo = (int) Math.ceil(worldLower);
-        if ((double) yLo < worldLower) {
-            yLo++;
-        }
-        if (yLo < minY) {
+    static int clampWorldLower(double worldLower, int minY, int maxY) {
+        if (worldLower <= (double) minY) {
             return minY;
         }
-        return Math.min(yLo, maxY);
-    }
-
-    private static void fillArray(BlockState[] out, int lo, int hi, @Nullable BlockState value) {
-        for (int i = lo; i <= hi; i++) {
-            out[i] = value;
+        if (worldLower >= (double) maxY) {
+            return maxY;
         }
+        int yLo = (int) worldLower;
+        return (double) yLo < worldLower ? yLo + 1 : yLo;
     }
 
     private static @Nullable BlockState resolveState(
             RockType type,
             @Nullable BlockState paletteBlock,
-            boolean baked,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState
     ) {
         BlockState state;
-        if (baked) {
-            state = GeologicalSurfaceRules.materialFor(type.baked(), oreCompatibleOnly);
-        } else if (paletteBlock != null && (!oreCompatibleOnly || paletteBlock.is(BlockTags.STONE_ORE_REPLACEABLES))) {
+        if (paletteBlock != null && (!oreCompatibleOnly || paletteBlock.is(BlockTags.STONE_ORE_REPLACEABLES))) {
             state = paletteBlock;
         } else {
             state = GeologicalSurfaceRules.materialFor(type, oreCompatibleOnly);
@@ -957,7 +888,8 @@ public final class LayeredGeology implements GeologySampler {
 
     private static int selectProvincePrepared(ColumnCache cache, SeamBandInfo seam, int bed) {
         double n = seam.noise24Fast(cache, bed);
-        double selector = Math.clamp(0.5 + 0.85 * n, 0.001, 0.999);
+        double raw = 0.5 + 0.85 * n;
+        double selector = raw <= 0.001 ? 0.001 : (raw >= 0.999 ? 0.999 : raw);
         int count = cache.provinceCount;
         if (count == 2) {
             return selector < cache.weights[0] ? 0 : 1;
@@ -1109,7 +1041,7 @@ public final class LayeredGeology implements GeologySampler {
                             double sx = vgrid.sx[site] * this.regionSize;
                             double sz = vgrid.sz[site] * this.regionSize;
                             // Classify the province at its site, independent of which column is being sampled.
-                            double activity = IgneousFormations.magmaticActivity(this.regionalSeed, sx, sz);
+                            double activity = magmaticActivity(this.regionalSeed, sx, sz);
                             seq = RegionalSequence.forProvince(province, this.stratigraphy == Stratigraphy.BASEMENT, activity, this.paletteWeights);
                         } else {
                             seq = this.previewSequence;
@@ -1206,6 +1138,10 @@ public final class LayeredGeology implements GeologySampler {
         return column.reference;
     }
 
+    static double magmaticActivity(long seed, double x, double z) {
+        return noise(seed + 3113, x / 1350.0, z / 1350.0);
+    }
+
     static double noise(long seed, double x, double z) {
         long gx = (long) Math.floor(x), gz = (long) Math.floor(z);
         double tx = x - gx, tz = z - gz;
@@ -1265,7 +1201,6 @@ public final class LayeredGeology implements GeologySampler {
         final SeamBandInfo[] seamBands = new SeamBandInfo[32];
         final BandTemplate[] templates = new BandTemplate[128];
         int templateEvict;
-        int lastNextY;
         final NoiseCellCache warpNoiseX = new NoiseCellCache();
         final NoiseCellCache warpNoiseZ = new NoiseCellCache();
         final NoiseCellCache foldWarpNoise = new NoiseCellCache();
@@ -1483,7 +1418,6 @@ public final class LayeredGeology implements GeologySampler {
         RegionalSequence sequence;
         boolean oreCompatibleOnly;
         boolean gravelAllowed;
-        boolean anyNonSeamGravel;
         int gravelBed;
         final double[] rawContact = new double[BED_COUNT];
         final double[] offsets = new double[BED_COUNT + 1];
@@ -1499,24 +1433,18 @@ public final class LayeredGeology implements GeologySampler {
         final boolean[] hasLensCandidate = new boolean[BED_COUNT];
         final boolean[] hasContrast = new boolean[BED_COUNT];
 
-        @Nullable BlockState hostState(int bed, boolean baked, boolean oreCompatibleOnly, @Nullable BlockState fallbackState) {
-            BlockState s = baked
-                ? GeologicalSurfaceRules.materialFor(this.hostTypes[bed].baked(), oreCompatibleOnly)
-                : this.hostStates[bed];
+        @Nullable BlockState hostState(int bed, @Nullable BlockState fallbackState) {
+            BlockState s = this.hostStates[bed];
             return s != null ? s : fallbackState;
         }
 
-        @Nullable BlockState lensState(int bed, boolean baked, boolean oreCompatibleOnly, @Nullable BlockState fallbackState) {
-            BlockState s = baked
-                ? GeologicalSurfaceRules.materialFor(this.sequence.lens.baked(), oreCompatibleOnly)
-                : this.lensStates[bed];
+        @Nullable BlockState lensState(int bed, @Nullable BlockState fallbackState) {
+            BlockState s = this.lensStates[bed];
             return s != null ? s : fallbackState;
         }
 
-        @Nullable BlockState contrastState(int bed, boolean baked, boolean oreCompatibleOnly, @Nullable BlockState fallbackState) {
-            BlockState s = baked
-                ? GeologicalSurfaceRules.materialFor(this.contrastTypes[bed].baked(), oreCompatibleOnly)
-                : this.contrastStates[bed];
+        @Nullable BlockState contrastState(int bed, @Nullable BlockState fallbackState) {
+            BlockState s = this.contrastStates[bed];
             return s != null ? s : fallbackState;
         }
 
@@ -1559,7 +1487,6 @@ public final class LayeredGeology implements GeologySampler {
 
             this.gravelAllowed = owner.layers.gravelThickness() > 0 && seam.gravelBitSet && sequence.gravelSeams;
             this.gravelBed = this.gravelAllowed ? seam.rawGravelBed : -1;
-            boolean nonSeamGravel = false;
             RockType prevType = null;
             BlockState prevHostBlock = null;
             for (int bed = 0; bed < BED_COUNT; bed++) {
@@ -1567,9 +1494,7 @@ public final class LayeredGeology implements GeologySampler {
                 BlockState hostBlock = override == null ? null : override.host(profile, band, bed);
                 this.hostTypes[bed] = hostType;
                 this.hostBlocks[bed] = hostBlock;
-                BlockState hs = resolveState(hostType, hostBlock, false, oreCompatibleOnly, null);
-                this.hostStates[bed] = hs;
-                if (hs != null && hs.is(Blocks.GRAVEL)) nonSeamGravel = true;
+                this.hostStates[bed] = resolveState(hostType, hostBlock, oreCompatibleOnly, null);
                 boolean unitContact = bed == 0 || prevType != hostType || prevHostBlock != hostBlock;
                 this.sameSiteUnitContact[bed] = unitContact;
                 prevType = hostType;
@@ -1580,9 +1505,7 @@ public final class LayeredGeology implements GeologySampler {
                 this.hasLensCandidate[bed] = unitContact && lensBase;
                 if (lensBase) {
                     BlockState lensBlock = override == null ? null : ResolvedPalette.pick(override.secondary, band + bed);
-                    BlockState ls = resolveState(sequence.lens, lensBlock, false, oreCompatibleOnly, null);
-                    this.lensStates[bed] = ls;
-                    if (ls != null && ls.is(Blocks.GRAVEL)) nonSeamGravel = true;
+                    this.lensStates[bed] = resolveState(sequence.lens, lensBlock, oreCompatibleOnly, null);
                 } else {
                     this.lensStates[bed] = null;
                 }
@@ -1594,15 +1517,12 @@ public final class LayeredGeology implements GeologySampler {
                     RockType contrastType = sequence.marker == hostType ? sequence.lens : sequence.marker;
                     this.contrastTypes[bed] = contrastType;
                     BlockState contrastBlock = override == null ? null : ResolvedPalette.pick(override.contrast, band + bed);
-                    BlockState cs = resolveState(contrastType, contrastBlock, false, oreCompatibleOnly, null);
-                    this.contrastStates[bed] = cs;
-                    if (cs != null && cs.is(Blocks.GRAVEL)) nonSeamGravel = true;
+                    this.contrastStates[bed] = resolveState(contrastType, contrastBlock, oreCompatibleOnly, null);
                 } else {
                     this.contrastTypes[bed] = null;
                     this.contrastStates[bed] = null;
                 }
             }
-            this.anyNonSeamGravel = nonSeamGravel;
         }
     }
 

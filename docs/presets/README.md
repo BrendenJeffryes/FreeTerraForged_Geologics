@@ -76,35 +76,12 @@ use the full palette and trace formations through the deep rock. Full-palette
 blocks can change where vanilla ores find suitable host rock.
 
 The corresponding JSON fields are `miscellaneous.strataDecorator` and
-`miscellaneous.structuredStrata`. Tilt and folding, fault throw, intrusion and
-unconformity toggles, and bed, seam, and lens dimensions control the
-appearance of the rock.
-
-**Strata Settings** has separate toggles for igneous dikes, plutons, diapirs,
-and sills. Intrusions form large bodies clustered in magmatically active belts
-and beneath stratovolcanoes. Around stratovolcanoes, surrounding sedimentary
-strata progressively interleave with volcanic ash and lava beds, while radial
-dikes with baked metamorphic margins and flank sills cut outward into the
-host rock.
-Plutons form lobed granite or diorite bodies with darker margins and intermittent
-contrasting veins. Regional uplift brings some plutons to higher elevations.
-Diapirs have a wide cap and a leaning andesite feeder. Sills trace folded beds and can connect to a dike.
-The upper sill can thicken into a laccolith that lifts the overlying beds.
-Some sills climb a fault and continue along the next bed up. Heat from an intrusion alters the surrounding country
-rock, forming marble next to limestone, quartzite next to sandstone, and
-deepslate hornfels in other hosts. **Next Cross-Section** centers the preview horizontally and vertically
-on each enabled formation. Hover over the rock to see its name and material.
-In newly generated chunks, look for these bodies where slopes, ravines, and
-caves expose rock. The pluton, diapir, and sill toggles default to on
-and are saved under `miscellaneous.geology.igneous`. Dikes use the existing
-`miscellaneous.geology.intrusions` field.
-
-**Regional Event History** varies the age of intrusions by region. Early
-bodies and their baked margins are truncated by younger cover, intermediate
-bodies cut the cover and are offset by faults, and late bodies cut across
-earlier faults. The setting is on by default and is stored as
-`regionalHistory` under `miscellaneous.geology.igneous`. The Strata Settings
-cross-section shows the sills and regional event history.
+`miscellaneous.structuredStrata`. Tilt and folding, fault throw, the
+unconformities toggle, and bed, seam, and lens dimensions control the
+appearance of the rock. Around stratovolcanoes, surrounding sedimentary strata
+progressively interleave with volcanic ash and lava beds. **Next
+Cross-Section** cycles the Strata Settings preview through nearby slices; hover
+over the rock to see its material and coordinates.
 
 The following controls apply when **Structured Rock Layers** is enabled. Set an
 individual control to zero to disable it.
@@ -120,19 +97,15 @@ vanilla's flat terracotta bands with the folded and faulted **Mesa** strata
 pattern while keeping red sand, coarse dirt, and grass cover. At badlands
 borders, Mesa beds interleave smoothly into the neighboring regional sequence.
 
-The outcrop sliders accept values from zero to one. The corresponding preset
-fields are under `miscellaneous.geology.decoration.outcrops`.
+The outcrop shading slider accepts values from zero to one. The corresponding
+preset field is under `miscellaneous.geology.decoration.outcrops`.
 
 | Setting | Preset field | Effect |
 | --- | --- | --- |
-| Bedding Weathering | `weathering` | Adds weathered patches to exposed rock where the terrain surface follows the dip of the bed, including short steps along the slope (defaults to `1.0`). |
 | Crevice Shading | `creviceShading` | Shades inward bends, shallow fissures, and the base of exposed stone where it contacts ground or grass (more prominently on rounded terrain). Higher values shade more of the face and can use deeper tones (defaults to `0`, off). |
 
-Biome cover, including vanilla badlands terracotta, keeps priority. The outcrop
-sliders use the generated height field to select block materials.
-Look for weathering on exposed slabs and terraces. Steep faces that cut across
-the beds show their usual rock colors. Grass, snow, and other biome cover take
-priority over weathering.
+Biome cover, including grass, snow, and sand, keeps priority. Outcrop shading
+uses the generated height field to select block materials.
 
 Crevice shading follows exposed cliff faces, the treads of steep, stepped slopes,
 and the base of exposed stone where it meets ground or grass, accentuating rounded

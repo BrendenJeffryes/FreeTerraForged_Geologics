@@ -22,10 +22,13 @@ import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.FixedBiomeSource;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -144,5 +147,72 @@ class FastStrataBadlandsCaveRegressionTest {
 		plainsCtx.updateY(1, 80, Integer.MIN_VALUE, 8, 90, 8);
 		plainsRule.tryApply(8, 90, 8);
 		assertFalse(isBadlandsField.getBoolean(plainsRule), "Non-badlands column must have isBadlands = false");
+	}
+
+	@Test
+	@DisplayName("FastStrataSequenceRule chunk biome quart cache matches BiomeManager.getBiome across borders and 3D caves")
+	void chunkBiomeCacheMatchesBiomeManagerExactly() {
+		LevelHeightAccessor heightAccessor = LevelHeightAccessor.create(-64, 384);
+		ChunkPos chunkPos = new ChunkPos(3, -5);
+		ProtoChunk chunk = new ProtoChunk(chunkPos, UpgradeData.EMPTY, heightAccessor, biomeRegistry, null);
+
+		int minSection = chunk.getMinSection();
+		int minQuartX = chunkPos.x << 2;
+		int minQuartZ = chunkPos.z << 2;
+		int minQuartY = minSection << 2;
+		int maxQuartY = ((minSection + chunk.getSections().length) << 2) - 1;
+
+		// Noise biome field with: uniform surface sections, a 3D cave pocket, and a differing east/south neighbor border.
+		BiomeManager.NoiseBiomeSource noiseSource = (qx, qy, qz) -> {
+			int cqy = Math.clamp(qy, minQuartY, maxQuartY);
+			if (cqy >= 4 && cqy <= 10 && qx >= minQuartX + 1 && qx <= minQuartX + 2 && qz >= minQuartZ + 1) {
+				return lushCaves;
+			}
+			if (qx >= minQuartX + 4 || qz < minQuartZ) {
+				return badlands;
+			}
+			return plains;
+		};
+		LevelChunkSection[] sections = chunk.getSections();
+		for (int s = 0; s < sections.length; s++) {
+			PalettedContainer<Holder<Biome>> biomes = (PalettedContainer<Holder<Biome>>) sections[s].getBiomes();
+			int baseQy = (minSection + s) << 2;
+			for (int qy = 0; qy < 4; qy++) {
+				for (int qz = 0; qz < 4; qz++) {
+					for (int qx = 0; qx < 4; qx++) {
+						biomes.set(qx, qy, qz, noiseSource.getNoiseBiome(minQuartX + qx, baseQy + qy, minQuartZ + qz));
+					}
+				}
+			}
+		}
+
+		BiomeManager biomeManager = new BiomeManager(noiseSource, 987654321L);
+		NoiseBasedChunkGenerator dummyGen = new NoiseBasedChunkGenerator(new FixedBiomeSource(plains), overworldHolder);
+		WorldGenerationContext genCtx = new WorldGenerationContext(dummyGen, heightAccessor);
+		SurfaceRules.RuleSource optimized = FastStrataSequenceRule.optimize(
+			SurfaceRules.sequence(SurfaceRules.state(Blocks.STONE.defaultBlockState()))
+		);
+		SurfaceRules.Context ctx = new SurfaceRules.Context(
+			randomState.surfaceSystem(), randomState, chunk, null, biomeManager::getBiome, biomeRegistry, genCtx
+		);
+		FastStrataSequenceRule rule = assertInstanceOf(FastStrataSequenceRule.class, optimized.apply(ctx));
+		rule.attachChunkBiomes(chunk, biomeManager);
+
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		int[] ysToCheck = {-64, -63, -60, 0, 14, 15, 16, 17, 18, 24, 30, 31, 32, 42, 43, 44, 45, 46, 64, 128, 318, 319};
+		for (int lx = 0; lx < 16; lx++) {
+			int wx = chunkPos.getBlockX(lx);
+			for (int lz = 0; lz < 16; lz++) {
+				int wz = chunkPos.getBlockZ(lz);
+				ctx.updateXZ(wx, wz);
+				for (int y : ysToCheck) {
+					ctx.updateY(1, 10, Integer.MIN_VALUE, wx, y, wz);
+					Holder<Biome> expected = biomeManager.getBiome(pos.set(wx, y, wz));
+					Holder<Biome> actual = rule.resolveBiomeAt(wx, y, wz, ctx.biome, null);
+					assertSame(expected, actual,
+						"Biome mismatch at (" + wx + "," + y + "," + wz + ") lx=" + lx + " lz=" + lz);
+				}
+			}
+		}
 	}
 }

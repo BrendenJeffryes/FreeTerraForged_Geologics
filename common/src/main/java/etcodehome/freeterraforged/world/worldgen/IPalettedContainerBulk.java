@@ -26,21 +26,25 @@ public interface IPalettedContainerBulk {
 
 	/**
 	 * Replaces every occurrence of {@code expected} in the vertical column slice
-	 * {@code (lx, lyBottom..lyTop, lz)} with {@code states[bufOffset + ly]} (skipping null or
-	 * {@code expected} entries), using a caller-owned per-section palette-ID cache
-	 * ({@code palOwner[0]} tracks the current {@code PalettedContainer.Data}, {@code palKeys[0..7]}
-	 * and {@code palIds[0..7]} cache resolved replacement IDs, and {@code palIds[8]} caches
-	 * {@code expected}'s ID) so alternating rock beds across all 256 columns resolve each block's
-	 * palette ID at most once per section resize.
+	 * {@code [secBottom..secTop]} at {@code (lx, lz)} using descending run-length spans
+	 * {@code (spanTopY, spanBottomY, spanStates)} starting at {@code spanIdx} (substituting
+	 * {@code fallbackState} for null entries). Skips {@code expected} spans in O(1), resolves
+	 * each span's palette ID once using the caller-owned per-section cache, and returns the
+	 * updated span index for the next section below.
 	 */
-	void freeterraforged$replaceColumnArray(
+	int freeterraforged$replaceColumnSpans(
 			int lx,
 			int lz,
-			int lyTop,
-			int lyBottom,
+			int secTop,
+			int secBottom,
+			int secBaseY,
 			BlockState expected,
-			BlockState[] states,
-			int bufOffset,
+			BlockState fallbackState,
+			int[] spanTopY,
+			int[] spanBottomY,
+			BlockState[] spanStates,
+			int spanCount,
+			int spanIdx,
 			Object[] palOwner,
 			BlockState[] palKeys,
 			int[] palIds
@@ -48,7 +52,7 @@ public interface IPalettedContainerBulk {
 
 	/**
 	 * Writes {@code replacement} at {@code (lx, ly, lz)} directly into bit storage using the same
-	 * per-section palette-ID cache as {@link #freeterraforged$replaceColumnArray}, bypassing
+	 * per-section palette-ID cache as {@link #freeterraforged$replaceColumnSpans}, bypassing
 	 * repeated palette scans and old-state decodes on non-fast-path plain rock replacements.
 	 */
 	void freeterraforged$setUncheckedCached(
@@ -69,4 +73,10 @@ public interface IPalettedContainerBulk {
 	 * palette contains neither air nor fluids).
 	 */
 	int freeterraforged$findAirOrFluidLy(int lx, int lz, int lyTop, int lyBottom, BlockState stone);
+
+	/**
+	 * Returns the sole entry if this container's palette currently holds exactly one value
+	 * (uniform section), or {@code null} otherwise.
+	 */
+	Object freeterraforged$getSingleValue();
 }

@@ -30,28 +30,6 @@ class OutcropDecorationTest {
     }
 
     @Test
-    void equallySteepSlopesWeatherDifferentlyWhenOnlyOneFollowsTheBed() {
-        var surface = new OutcropDecoration(bedding(1), 42, new Outcrops(1, 0));
-        var along = surface.new Column(0, 0, 103, -1, 1, 0, 0);
-        var across = surface.new Column(0, 0, 103, 1, -1, 0, 0);
-        var stone = Blocks.STONE.defaultBlockState();
-        assertSame(Blocks.TUFF.defaultBlockState(), along.decorate(103, stone, false));
-        assertSame(stone, across.decorate(103, stone, false));
-        assertSame(stone, along.decorate(100, stone, false));
-    }
-
-    @Test
-    void weatheringTreatsShortBlockStepsAsPartOfTheDipSlope() {
-        var surface = new OutcropDecoration(bedding(2), 42, new Outcrops(1, 0));
-        var along = surface.new Column(0, 0, 103, -2, 2, 0, 0);
-        var across = surface.new Column(0, 0, 103, 2, -2, 0, 0);
-        var stone = Blocks.STONE.defaultBlockState();
-        assertSame(Blocks.TUFF.defaultBlockState(), along.decorate(102, stone, false));
-        assertSame(stone, across.decorate(102, stone, false));
-        assertSame(Blocks.ANDESITE.defaultBlockState(), along.decorate(102, Blocks.TUFF.defaultBlockState(), false));
-    }
-
-    @Test
     void crevicesFollowTheExposedBendsAndUseEachBedsRegionalPalette() {
         var chalk = ResourceLocation.withDefaultNamespace("calcite");
         var tuff = ResourceLocation.withDefaultNamespace("tuff");
@@ -79,7 +57,7 @@ class OutcropDecorationTest {
         assertSame(rock, corner.decorate(121, rock, false));
 
         var unshaded = new OutcropDecoration(twoPalettes(), 42, Outcrops.NONE, palettes);
-        assertSame(rock, unshaded.column(-16, -1, 120, cells, 256).decorate(107, rock, false));
+        assertNull(unshaded.column(-16, -1, 120, cells, 256));
 
         // A sheer face gets a few faint fissures where there is no stronger inward corner.
         ChunkFilterGrid.getPaddedCell(cells, -1, 14).height = 100 / 256F;
@@ -308,24 +286,5 @@ class OutcropDecorationTest {
             }
         }
         assertTrue(faults > 0);
-    }
-
-    private static GeologySampler bedding(double slope) {
-        return new GeologySampler() {
-            @Override
-            public RockSample sample(int x, double y, int z) {
-                return new RockSample(RockType.STONE, this.bedding(x, y, z).lowerY());
-            }
-
-            @Override
-            public Bedding bedding(int x, double y, int z) {
-                return new Bedding(0, 0, 0, 100 + x * slope, 104 + x * slope);
-            }
-
-            @Override
-            public Bedding matchingBedding(int x, int z, Bedding bed) {
-                return this.bedding(x, 0, z);
-            }
-        };
     }
 }

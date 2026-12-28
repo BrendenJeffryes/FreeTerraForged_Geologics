@@ -8,7 +8,6 @@ import etcodehome.freeterraforged.world.worldgen.geology.LayeredGeology;
 import etcodehome.freeterraforged.world.worldgen.geology.RegionalSequence;
 import etcodehome.freeterraforged.world.worldgen.geology.RockType;
 import etcodehome.freeterraforged.world.worldgen.geology.StructuredGeology;
-import etcodehome.freeterraforged.world.worldgen.geology.StructuredGeology.Formation;
 import etcodehome.freeterraforged.world.worldgen.surface.rule.GeologicalSurfaceRules;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -35,9 +34,7 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
     static final int IMAGE_WIDTH = 384;
     private static final int IMAGE_HEIGHT = 192;
     private static final int[] SLICE_OFFSETS = {0, 1, -1, 3, -3, 7, -7};
-    private static final Formation[] FOCUSED_SLICES = {Formation.PLUTON, Formation.DIAPIR, Formation.SILL, Formation.DIKE};
-    private static final int SLICE_COUNT = SLICE_OFFSETS.length * 2 + FOCUSED_SLICES.length;
-    private static final Formation[] FORMATIONS = Formation.values();
+    private static final int SLICE_COUNT = SLICE_OFFSETS.length * 2;
 
     private final Preset preset;
     private final long seed;
@@ -49,8 +46,6 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
     private final DynamicTexture texture;
     private final ResourceLocation textureId;
     private final Block[] samples = new Block[IMAGE_WIDTH * IMAGE_HEIGHT];
-    private final int[] sampleColors = new int[IMAGE_WIDTH * IMAGE_HEIGHT];
-    private final byte[] formations = new byte[IMAGE_WIDTH * IMAGE_HEIGHT];
     private Frame frame;
     private CrossSection crossSection;
 
@@ -75,22 +70,8 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
         this.active = false;
     }
 
-    static int nextSlice(int current, GeologySettings settings) {
-        int next = (current + 1) % SLICE_COUNT;
-        while (next > 0 && next <= FOCUSED_SLICES.length && !FOCUSED_SLICES[next - 1].enabled(settings)) {
-            next++;
-        }
-        return next;
-    }
-
-    @Nullable StructuredGeology.FormationCenter focusForSlice(int slice) {
-        if (slice <= 0 || slice > FOCUSED_SLICES.length) return null;
-        var settings = this.preset.miscellaneous();
-        var world = this.preset.world().properties;
-        var geology = StructuredGeology.create(this.seed, settings.strataRegionSize, world.seaLevel,
-            settings.geologicalTilt, settings.geologicalFolding, settings.geology);
-        return geology.formationCenterNearOrigin(FOCUSED_SLICES[slice - 1],
-            -Math.max(0, world.worldDepth), Math.max(0, world.worldHeight - 1));
+    static int nextSlice(int current) {
+        return (current + 1) % SLICE_COUNT;
     }
 
     @Override
@@ -125,9 +106,6 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
         CrossSection section = this.crossSection;
         Component caption = Component.translatable("freeterraforged.gui.strataPreview.coordinates",
             section.alongX() ? "Z" : "X", section.fixed(), current.bottom(), current.bottom() + current.verticalSpan() - 1);
-        if (section.focus() != null) {
-            caption = Component.translatable("freeterraforged.gui.strataPreview.formation", formationName(section.focus()), caption);
-        }
         if (current.oreCompatibleOnly()) {
             caption = Component.translatable("freeterraforged.gui.strataPreview.deepslate", caption);
         }
@@ -139,10 +117,6 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
             int row = (mouseY - y) * IMAGE_HEIGHT / this.height;
             int pixel = row * IMAGE_WIDTH + column;
             Component material = this.samples[pixel].getName();
-            if (this.formations[pixel] != 0) {
-                material = Component.translatable("freeterraforged.gui.strataPreview.formation",
-                    formationName(FORMATIONS[this.formations[pixel] - 1]), material);
-            }
             graphics.renderTooltip(font, Component.translatable("freeterraforged.gui.strataPreview.sample",
                 material, section.x(column, current.span()), current.y(row), section.z(column, current.span())), mouseX, mouseY);
         }
@@ -153,7 +127,7 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
             frame.seaLevel(), frame.tilt(), frame.folding(), frame.geology()) : null;
         GeologySampler sampler = geology != null ? geology : LayeredGeology.preview(this.seed, frame.regionSize(),
             frame.seaLevel(), frame.tilt(), frame.folding(), frame.geology(), frame.palette());
-        CrossSection section = geology != null ? frame.crossSection(geology) : new CrossSection(true, 0, 0, null);
+        CrossSection section = geology != null ? frame.crossSection() : new CrossSection(true, 0);
         this.crossSection = section;
         NativeImage pixels = this.texture.getPixels();
         boolean hasOreTag = BuiltInRegistries.BLOCK.getTag(BlockTags.STONE_ORE_REPLACEABLES).isPresent();
@@ -182,53 +156,21 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
                 var sample = deep ? null : sampler.sample(x, y, z);
                 var custom = sample == null ? null : sample.paletteBlock();
                 RockType visible = sample == null ? RockType.DEEPSLATE : visibleTypes[sample.type().ordinal()];
+                int color;
                 if (custom != null && (!frame.oreCompatibleOnly() || (hasOreTag
                     ? custom.is(BlockTags.STONE_ORE_REPLACEABLES)
                     : custom.is(Blocks.STONE) || custom.is(Blocks.GRANITE) || custom.is(Blocks.ANDESITE) || custom.is(Blocks.DIORITE)))) {
                     this.samples[index] = custom.getBlock();
-                    this.sampleColors[index] = customColors.computeIfAbsent(custom.getBlock(),
+                    color = customColors.computeIfAbsent(custom.getBlock(),
                         block -> abgr(block.defaultBlockState().getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col));
                 } else {
                     this.samples[index] = materials[visible.ordinal()];
-                    this.sampleColors[index] = colors[visible.ordinal()];
-                }
-                Formation formation = deep || geology == null ? null : geology.formationAt(x, y, z);
-                this.formations[index] = formation == null ? 0 : (byte) (formation.ordinal() + 1);
-            }
-        }
-        int focusedCode = section.focus() == null ? 0 : section.focus().ordinal() + 1;
-        for (int row = 0; row < IMAGE_HEIGHT; row++) {
-            for (int column = 0; column < IMAGE_WIDTH; column++) {
-                int index = row * IMAGE_WIDTH + column;
-                int color = this.sampleColors[index];
-                // Mark the contact even where a body and its host share a material.
-                if (this.isFormationEdge(column, row, index)) {
-                    int brightness = this.formations[index] == focusedCode ? 2 : 3;
-                    color = 0xFF000000 | ((color & 0x00FCFCFC) >>> 2) * brightness;
+                    color = colors[visible.ordinal()];
                 }
                 pixels.setPixelRGBA(column, row, color);
             }
         }
         this.texture.upload();
-    }
-
-    private boolean isFormationEdge(int x, int y, int index) {
-        byte formation = this.formations[index];
-        return formation != 0 && formation != Formation.DIKE.ordinal() + 1 && (
-            (x > 0 && this.formations[index - 1] != formation)
-                || (x + 1 < IMAGE_WIDTH && this.formations[index + 1] != formation)
-                || (y > 0 && this.formations[index - IMAGE_WIDTH] != formation)
-                || (y + 1 < IMAGE_HEIGHT && this.formations[index + IMAGE_WIDTH] != formation));
-    }
-
-    private static Component formationName(Formation formation) {
-        return Component.translatable(switch (formation) {
-            case DIKE -> "freeterraforged.gui.strataPreview.dike";
-            case PLUTON -> "freeterraforged.gui.strataPreview.pluton";
-            case DIAPIR -> "freeterraforged.gui.strataPreview.diapir";
-            case SILL -> "freeterraforged.gui.strataPreview.sill";
-            case AUREOLE -> "freeterraforged.gui.strataPreview.aureole";
-        });
     }
 
     private static int color(RockType type) {
@@ -299,16 +241,10 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
     private record Frame(int regionSize, int seaLevel, float tilt, float folding, GeologySettings geology,
                          boolean oreCompatibleOnly, int span, int bottom, int verticalSpan, int slice, int minY, int maxY,
                          @Nullable RegionalSequence palette) {
-        CrossSection crossSection(StructuredGeology sampler) {
-            if (this.slice > 0 && this.slice <= FOCUSED_SLICES.length) {
-                Formation focus = FOCUSED_SLICES[this.slice - 1];
-                var center = sampler.formationCenterNearOrigin(focus, this.minY, this.maxY);
-                if (center != null) return new CrossSection(true, center.z(), center.x(), focus);
-                return new CrossSection(true, 0, 0, null);
-            }
-            int section = this.slice == 0 ? 0 : this.slice - FOCUSED_SLICES.length;
+        CrossSection crossSection() {
+            int section = Math.floorMod(this.slice, SLICE_COUNT);
             int fixed = SLICE_OFFSETS[section / 2] * Math.clamp(this.regionSize / 3, 64, 1024);
-            return new CrossSection(section % 2 == 0, fixed, 0, null);
+            return new CrossSection(section % 2 == 0, fixed);
         }
 
         int y(int row) {
@@ -316,7 +252,7 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
         }
     }
 
-    private record CrossSection(boolean alongX, int fixed, int center, @Nullable Formation focus) {
+    private record CrossSection(boolean alongX, int fixed) {
         int x(int column, int span) {
             return this.alongX ? this.along(column, span) : this.fixed;
         }
@@ -326,7 +262,7 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
         }
 
         private int along(int column, int span) {
-            return this.center + column * span / IMAGE_WIDTH - span / 2;
+            return column * span / IMAGE_WIDTH - span / 2;
         }
     }
 }

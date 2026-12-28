@@ -6,6 +6,7 @@ import org.spongepowered.asm.mixin.Unique;
 
 import etcodehome.freeterraforged.world.worldgen.IPalettedContainerBulk;
 import net.minecraft.util.BitStorage;
+import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.Palette;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -119,16 +120,32 @@ abstract class MixinPalettedContainer<T> implements IPalettedContainerBulk {
 		}
 	}
 
+	@Unique
+	private static long[] freeterraforged$raw4Bit(BitStorage storage) {
+		if (storage instanceof SimpleBitStorage && storage.getBits() == 4 && storage.getSize() == 4096) {
+			long[] raw = storage.getRaw();
+			if (raw.length == 256) {
+				return raw;
+			}
+		}
+		return null;
+	}
+
 	@Override
 	@SuppressWarnings("unchecked")
-	public void freeterraforged$replaceColumnArray(
+	public int freeterraforged$replaceColumnSpans(
 			int lx,
 			int lz,
-			int lyTop,
-			int lyBottom,
+			int secTop,
+			int secBottom,
+			int secBaseY,
 			BlockState expected,
-			BlockState[] states,
-			int bufOffset,
+			BlockState fallbackState,
+			int[] spanTopY,
+			int[] spanBottomY,
+			BlockState[] spanStates,
+			int spanCount,
+			int spanIdx,
 			Object[] palOwner,
 			BlockState[] palKeys,
 			int[] palIds
@@ -141,7 +158,7 @@ abstract class MixinPalettedContainer<T> implements IPalettedContainerBulk {
 		if (palOwner[0] == d) {
 			expId = palIds[8];
 			if (expId < 0) {
-				return;
+				return spanIdx;
 			}
 			cacheSize = palIds[9];
 		} else {
@@ -155,26 +172,28 @@ abstract class MixinPalettedContainer<T> implements IPalettedContainerBulk {
 			palIds[9] = 0;
 			cacheSize = 0;
 			if (expId < 0) {
-				return;
+				return spanIdx;
 			}
 		}
 		int xz = (lz << 4) | lx;
-		BlockState lastRepl = null;
-		int lastReplId = -1;
-		for (int ly = lyTop; ly >= lyBottom; ly--) {
-			BlockState repl = states[bufOffset + ly];
-			if (repl == null || repl == expected) {
-				continue;
+		long[] raw4 = freeterraforged$raw4Bit(storage);
+		int bitShift = lx << 2;
+		long clearMask = ~(0xFL << bitShift);
+		int i = spanIdx;
+		while (i < spanCount) {
+			int sTop = spanTopY[i];
+			if (sTop < secBottom) {
+				break;
 			}
-			int idx = (ly << 8) | xz;
-			if (storage.get(idx) != expId) {
-				continue;
+			int sBot = spanBottomY[i];
+			BlockState repl = spanStates[i];
+			if (repl == null) {
+				repl = fallbackState;
 			}
-			int replId;
-			if (repl == lastRepl) {
-				replId = lastReplId;
-			} else {
-				replId = -1;
+			if (repl != null && repl != expected) {
+				int lyTop = Math.min(sTop, secTop) - secBaseY;
+				int lyBot = Math.max(sBot, secBottom) - secBaseY;
+				int replId = -1;
 				for (int c = 0; c < cacheSize; c++) {
 					if (palKeys[c] == repl) {
 						replId = palIds[c];
@@ -182,6 +201,32 @@ abstract class MixinPalettedContainer<T> implements IPalettedContainerBulk {
 					}
 				}
 				if (replId < 0) {
+					boolean anyExpected = false;
+					if (raw4 != null) {
+						long expLong = expId;
+						for (int ly = lyTop; ly >= lyBot; ly--) {
+							if (((raw4[(ly << 4) | lz] >>> bitShift) & 0xFL) == expLong) {
+								anyExpected = true;
+								break;
+							}
+						}
+					} else if (storage.getBits() == 0) {
+						anyExpected = true;
+					} else {
+						for (int ly = lyTop; ly >= lyBot; ly--) {
+							if (storage.get((ly << 8) | xz) == expId) {
+								anyExpected = true;
+								break;
+							}
+						}
+					}
+					if (!anyExpected) {
+						if (sBot < secBottom) {
+							break;
+						}
+						i++;
+						continue;
+					}
 					replId = palette.idFor((T) repl);
 					if (this.data != d) {
 						d = this.data;
@@ -193,8 +238,9 @@ abstract class MixinPalettedContainer<T> implements IPalettedContainerBulk {
 						cacheSize = 0;
 						if (expId < 0) {
 							palIds[9] = 0;
-							return;
+							return i;
 						}
+						raw4 = freeterraforged$raw4Bit(storage);
 					}
 					if (cacheSize < 8) {
 						palKeys[cacheSize] = repl;
@@ -206,11 +252,31 @@ abstract class MixinPalettedContainer<T> implements IPalettedContainerBulk {
 					}
 					palIds[9] = cacheSize;
 				}
-				lastRepl = repl;
-				lastReplId = replId;
+				if (raw4 != null) {
+					long expLong = expId;
+					long replShifted = ((long) replId) << bitShift;
+					for (int ly = lyTop; ly >= lyBot; ly--) {
+						int wi = (ly << 4) | lz;
+						long w = raw4[wi];
+						if (((w >>> bitShift) & 0xFL) == expLong) {
+							raw4[wi] = (w & clearMask) | replShifted;
+						}
+					}
+				} else {
+					for (int ly = lyTop; ly >= lyBot; ly--) {
+						int idx = (ly << 8) | xz;
+						if (storage.get(idx) == expId) {
+							storage.set(idx, replId);
+						}
+					}
+				}
 			}
-			storage.set(idx, replId);
+			if (sBot < secBottom) {
+				break;
+			}
+			i++;
 		}
+		return i;
 	}
 
 	@Override
@@ -268,7 +334,14 @@ abstract class MixinPalettedContainer<T> implements IPalettedContainerBulk {
 			}
 			palIds[9] = cacheSize;
 		}
-		storage.set((ly << 8) | (lz << 4) | lx, replId);
+		long[] raw4 = freeterraforged$raw4Bit(storage);
+		if (raw4 != null) {
+			int wi = (ly << 4) | lz;
+			int shift = lx << 2;
+			raw4[wi] = (raw4[wi] & ~(0xFL << shift)) | (((long) replId) << shift);
+		} else {
+			storage.set((ly << 8) | (lz << 4) | lx, replId);
+		}
 	}
 
 	@Override
@@ -318,5 +391,12 @@ abstract class MixinPalettedContainer<T> implements IPalettedContainerBulk {
 			}
 		}
 		return -1;
+	}
+
+	@Override
+	public Object freeterraforged$getSingleValue() {
+		PalettedContainer.Data<T> d = this.data;
+		Palette<T> palette = d.palette();
+		return palette.getSize() == 1 ? palette.valueFor(0) : null;
 	}
 }

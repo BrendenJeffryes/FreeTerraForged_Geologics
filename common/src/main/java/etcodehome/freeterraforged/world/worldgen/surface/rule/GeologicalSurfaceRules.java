@@ -6,6 +6,7 @@ import etcodehome.freeterraforged.world.worldgen.GeneratorContext;
 import etcodehome.freeterraforged.world.worldgen.IChunkCellsHolder;
 import etcodehome.freeterraforged.world.worldgen.cell.Cell;
 import etcodehome.freeterraforged.world.worldgen.cell.filter.ChunkFilterGrid;
+import etcodehome.freeterraforged.world.worldgen.geology.ColumnSpans;
 import etcodehome.freeterraforged.world.worldgen.geology.OutcropDecoration;
 import etcodehome.freeterraforged.world.worldgen.geology.RegionalSequence;
 import etcodehome.freeterraforged.world.worldgen.geology.RockSample;
@@ -86,7 +87,8 @@ public final class GeologicalSurfaceRules {
         private final boolean hasOutcrop;
         private final boolean allPlainOpaque;
         private final Cell fallback = new Cell();
-        private BlockState[] colBuffer = new BlockState[384];
+        private final ColumnSpans colSpans = new ColumnSpans();
+        private @Nullable ColumnSpans scratchSpans;
         private Cell column;
         private int lastX;
         private int lastZ;
@@ -96,10 +98,9 @@ public final class GeologicalSurfaceRules {
         private float mesaWeight;
         private boolean outcropInitialized;
         private @Nullable OutcropDecoration.Column outcrop;
-        private boolean colBufValid;
-        private int colBufMinY;
-        private int colBufMaxY;
-        private boolean colBufAnyGravel;
+        private boolean colSpansValid;
+        private int colSpansMinY;
+        private int colSpansMaxY;
 
         private GeologyColumnRule(
                 SurfaceRules.Context context,
@@ -147,7 +148,7 @@ public final class GeologicalSurfaceRules {
                     && isBadlands(this.context.biomeGetter.apply(this.support.set(x, this.surfaceY, z))) ? 1.0F : 0.0F);
             this.outcropInitialized = false;
             this.outcrop = null;
-            this.colBufValid = false;
+            this.colSpansValid = false;
             this.outcropLowestY = local && this.hasOutcrop
                 ? OutcropDecoration.quickLowestY(x & 15, z & 15, this.surfaceY, this.chunkCells, this.terrainScale)
                 : Integer.MAX_VALUE;
@@ -156,29 +157,24 @@ public final class GeologicalSurfaceRules {
         }
 
         /**
-         * Pre-populates {@link #colBuffer} once per column using the zero-allocation band sweep
+         * Pre-populates {@link #colSpans} once per column using the zero-allocation band sweep
          * from {@code topY} down to {@code minY}. Both {@link #tryApply} (non-fast-path surface/cave
          * blocks) and {@link #applySpan} (underground fast-path spans) share this single pass.
          */
-        private void ensureColumnBuffer(int x, int z, int topY, int minY) {
-            if (this.colBufValid && topY <= this.colBufMaxY && minY >= this.colBufMinY) {
+        private void ensureColumnSpans(int x, int z, int topY, int minY) {
+            if (this.colSpansValid && topY <= this.colSpansMaxY && minY >= this.colSpansMinY) {
                 return;
             }
             int fillMinY = Math.min(minY, this.minBuildHeight);
             int fillMaxY = Math.max(topY, this.surfaceY);
-            int len = fillMaxY - fillMinY + 1;
-            BlockState[] buf = this.colBuffer;
-            if (buf.length < len) {
-                buf = new BlockState[Math.max(len, buf.length * 2)];
-                this.colBuffer = buf;
-            }
-            this.colBufAnyGravel = this.generator.surfaceGeology.fillColumnSpan(
+            this.colSpans.reset();
+            this.generator.surfaceGeology.fillColumnSpan(
                 x, z, fillMaxY, fillMinY, this.column, this.terrainScale, this.mesaWeight,
-                this.oreCompatibleOnly, null, buf, fillMinY
+                this.oreCompatibleOnly, null, this.colSpans
             );
-            this.colBufMinY = fillMinY;
-            this.colBufMaxY = fillMaxY;
-            this.colBufValid = true;
+            this.colSpansMinY = fillMinY;
+            this.colSpansMaxY = fillMaxY;
+            this.colSpansValid = true;
         }
 
         private @Nullable OutcropDecoration.Column outcropForY(int x, int y, int z) {
@@ -202,8 +198,8 @@ public final class GeologicalSurfaceRules {
             this.ensureColumn(x, z);
             BlockState material;
             if (this.lastLocal && y >= this.minBuildHeight) {
-                this.ensureColumnBuffer(x, z, y, this.minBuildHeight);
-                material = this.colBuffer[y - this.colBufMinY];
+                this.ensureColumnSpans(x, z, y, this.minBuildHeight);
+                material = this.colSpans.get(y);
             } else {
                 material = materialFor(this.generator.surfaceGeology.sample(x, y, z, this.column,
                     this.terrainScale, this.mesaWeight), this.oreCompatibleOnly);
@@ -233,44 +229,82 @@ public final class GeologicalSurfaceRules {
                 return;
             }
             this.ensureColumn(x, z);
-            this.ensureColumnBuffer(x, z, topY, bottomY);
-            BlockState[] buf = this.colBuffer;
-            int baseY = this.colBufMinY;
-            if (this.colBufAnyGravel) {
-                for (int y = topY; y >= bottomY; y--) {
-                    int idx = y - baseY;
-                    BlockState state = buf[idx];
-                    if (state != null && state.is(Blocks.GRAVEL)) {
-                        buf[idx] = supportedGravel(this.context.chunk, this.support.set(x, y - 1, z));
-                    }
-                }
-            }
+            this.ensureColumnSpans(x, z, topY, bottomY);
+            ColumnSpans activeSpans = this.colSpans;
+            boolean checkGravel = activeSpans.anyGravel();
+            int exposedTop = Integer.MIN_VALUE;
+            int exposedBottom = Integer.MAX_VALUE;
+            boolean checkOutcrop = false;
             if (this.lastLocal && this.hasOutcrop) {
-                int exposedTop = Math.min(topY, this.surfaceY);
-                int exposedBottom = Math.max(bottomY, Math.min(this.surfaceY, this.outcropLowestY + 1));
-                if (exposedTop >= exposedBottom) {
-                    for (int y = exposedTop; y >= exposedBottom; y--) {
-                        int idx = y - baseY;
-                        BlockState state = buf[idx];
-                        if (state != null && !state.is(Blocks.GRAVEL) && !state.is(Blocks.PACKED_MUD)) {
-                            OutcropDecoration.Column colOutcrop = this.outcropForY(x, y, z);
-                            if (colOutcrop != null) {
-                                buf[idx] = colOutcrop.decorate(y, state, this.oreCompatibleOnly);
-                            }
-                        }
-                    }
-                }
+                exposedTop = Math.min(topY, this.surfaceY);
+                exposedBottom = Math.max(bottomY, Math.min(this.surfaceY, this.outcropLowestY + 1));
+                checkOutcrop = exposedTop >= exposedBottom;
             }
-            if (fallbackState != null) {
-                for (int y = topY; y >= bottomY; y--) {
-                    int idx = y - baseY;
-                    if (buf[idx] == null) {
-                        buf[idx] = fallbackState;
-                    }
-                }
+            if (checkGravel || checkOutcrop) {
+                activeSpans = this.materializeAdjustedSpans(
+                    x, z, topY, bottomY, checkGravel, checkOutcrop, exposedTop, exposedBottom
+                );
             }
-            boolean plainOpaque = this.allPlainOpaque && (fallbackState == null || FastSurfaceBlockColumn.isPlainOpaqueRock(fallbackState));
-            blockColumn.fillDefaultBlockArray(localX, localZ, topY, bottomY, buf, baseY, plainOpaque);
+            boolean plainOpaque = this.allPlainOpaque
+                && (fallbackState == null || FastSurfaceBlockColumn.isPlainOpaqueRock(fallbackState));
+            blockColumn.fillDefaultBlockSpans(localX, localZ, topY, bottomY, fallbackState, activeSpans, plainOpaque);
+        }
+
+        private ColumnSpans materializeAdjustedSpans(
+                int x,
+                int z,
+                int topY,
+                int bottomY,
+                boolean checkGravel,
+                boolean checkOutcrop,
+                int exposedTop,
+                int exposedBottom
+        ) {
+            ColumnSpans dst = this.scratchSpans;
+            if (dst == null) {
+                dst = this.scratchSpans = new ColumnSpans();
+            }
+            dst.reset();
+            ColumnSpans src = this.colSpans;
+            int[] sTops = src.topYs();
+            int[] sBots = src.bottomYs();
+            BlockState[] sStates = src.states();
+            int n = src.count();
+            for (int i = src.firstIndexAtOrBelow(topY); i < n; i++) {
+                int spanTop = Math.min(sTops[i], topY);
+                if (spanTop < bottomY) {
+                    break;
+                }
+                int spanBot = Math.max(sBots[i], bottomY);
+                BlockState state = sStates[i];
+                if (state == null) {
+                    dst.add(spanTop, spanBot, null);
+                    continue;
+                }
+                if (checkGravel && state.is(Blocks.GRAVEL)) {
+                    for (int y = spanTop; y >= spanBot; y--) {
+                        dst.add(y, y, supportedGravel(this.context.chunk, this.support.set(x, y - 1, z)));
+                    }
+                    continue;
+                }
+                if (checkOutcrop && !state.is(Blocks.PACKED_MUD) && spanTop >= exposedBottom && spanBot <= exposedTop) {
+                    int hi = Math.min(spanTop, exposedTop);
+                    int lo = Math.max(spanBot, exposedBottom);
+                    if (spanTop > hi) {
+                        dst.add(spanTop, hi + 1, state);
+                    }
+                    for (int y = hi; y >= lo; y--) {
+                        OutcropDecoration.Column colOutcrop = this.outcropForY(x, y, z);
+                        dst.add(y, y, colOutcrop == null ? state : colOutcrop.decorate(y, state, this.oreCompatibleOnly));
+                    }
+                    if (lo > spanBot) {
+                        dst.add(lo - 1, spanBot, state);
+                    }
+                    continue;
+                }
+                dst.add(spanTop, spanBot, state);
+            }
+            return dst;
         }
     }
 
@@ -331,6 +365,8 @@ public final class GeologicalSurfaceRules {
                     maxSurfaceY = Math.max(maxSurfaceY, context.chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, lx, lz));
                 }
             }
+            // Quantize Y upward to 64-block bands so adjacent chunks hit PointCache while staying above caves.
+            int sampleY = (maxSurfaceY + 63) & ~63;
             // 5x5 coarse biome grid (step 16) centered on the chunk -> 3x3 smoothed interpolation grid spanning [-8, +24].
             final int step = 16;
             final int gridOriginX = minX - 24;
@@ -342,7 +378,7 @@ public final class GeologicalSurfaceRules {
                 int wz = gridOriginZ + iz * step;
                 for (int ix = 0; ix < 5; ix++) {
                     int wx = gridOriginX + ix * step;
-                    boolean bad = pointCache.sample(context, pos, wx, maxSurfaceY, wz);
+                    boolean bad = pointCache.sample(context, pos, wx, sampleY, wz);
                     grid[iz * 5 + ix] = bad;
                     if (bad) count++;
                 }
@@ -398,15 +434,24 @@ public final class GeologicalSurfaceRules {
             || state.is(Blocks.LIGHT_GRAY_TERRACOTTA) || state.is(Blocks.RED_SANDSTONE);
     }
 
+    private record PaletteBlocksEntry(Map<RegionalSequence, RegionalPalette> key, Set<Block> blocks) {}
+    private record PlainOpaqueEntry(Map<RegionalSequence, RegionalPalette> key, boolean plainOpaque) {}
+
     private static volatile BlockState @Nullable [] fullMaterialTable;
     private static volatile BlockState @Nullable [] oreProxyTable;
+    private static volatile @Nullable PaletteBlocksEntry lastPaletteBlocks;
+    private static volatile @Nullable PlainOpaqueEntry lastPlainOpaque;
     private static final Map<Map<RegionalSequence, RegionalPalette>, Set<Block>> PALETTE_BLOCK_CACHE =
         Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Map<RegionalSequence, RegionalPalette>, Boolean> PALETTE_PLAIN_OPAQUE_CACHE =
         Collections.synchronizedMap(new WeakHashMap<>());
 
     private static boolean areAllGeologyMaterialsPlainOpaque(Map<RegionalSequence, RegionalPalette> palettes) {
-        return PALETTE_PLAIN_OPAQUE_CACHE.computeIfAbsent(palettes, map -> {
+        PlainOpaqueEntry cached = lastPlainOpaque;
+        if (cached != null && cached.key == palettes) {
+            return cached.plainOpaque;
+        }
+        boolean result = PALETTE_PLAIN_OPAQUE_CACHE.computeIfAbsent(palettes, map -> {
             BlockState[] full = fullMaterialTable;
             if (full == null) {
                 full = buildFullMaterialTable();
@@ -429,6 +474,8 @@ public final class GeologicalSurfaceRules {
             }
             return true;
         });
+        lastPlainOpaque = new PlainOpaqueEntry(palettes, result);
+        return result;
     }
 
     public static BlockState materialFor(RockSample sample, boolean oreCompatibleOnly) {
@@ -552,7 +599,14 @@ public final class GeologicalSurfaceRules {
     private static boolean usesPaletteBlock(BlockState state, MiscellaneousSettings settings) {
         Map<RegionalSequence, RegionalPalette> palettes = settings.geology.regionalPalettes();
         if (palettes.isEmpty()) return false;
-        Set<Block> blocks = PALETTE_BLOCK_CACHE.computeIfAbsent(palettes, GeologicalSurfaceRules::resolvePaletteBlocks);
+        PaletteBlocksEntry cached = lastPaletteBlocks;
+        Set<Block> blocks;
+        if (cached != null && cached.key == palettes) {
+            blocks = cached.blocks;
+        } else {
+            blocks = PALETTE_BLOCK_CACHE.computeIfAbsent(palettes, GeologicalSurfaceRules::resolvePaletteBlocks);
+            lastPaletteBlocks = new PaletteBlocksEntry(palettes, blocks);
+        }
         return blocks.contains(state.getBlock());
     }
 

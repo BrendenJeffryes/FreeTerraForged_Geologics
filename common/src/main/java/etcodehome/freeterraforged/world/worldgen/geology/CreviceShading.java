@@ -117,7 +117,7 @@ final class CreviceShading {
         Tone original = Tone.of(rock);
         Tone darkest = (oreCompatibleOnly ? this.orePaletteFloors : this.fullPaletteFloors).get(sequence);
         if (original == null || darkest == null) return rock;
-        // Weathering or an intrusion can put an even darker rock on the face.
+        // An intrusion or custom palette can put an even darker rock on the face.
         Tone reference = original.brightness() < darkest.brightness() ? original : darkest;
         double brightness = reference.brightness();
         double ceiling = brightness - Math.max(5, 0.10 * brightness);

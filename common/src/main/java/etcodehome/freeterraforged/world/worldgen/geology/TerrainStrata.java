@@ -64,7 +64,7 @@ public record TerrainStrata(GeologySampler bedrock, long seed, int seaLevel, Dec
     }
 
     @Override
-    public boolean fillColumnSpan(
+    public void fillColumnSpan(
             int x,
             int z,
             int topY,
@@ -74,21 +74,22 @@ public record TerrainStrata(GeologySampler bedrock, long seed, int seaLevel, Dec
             float mesaWeight,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
         if (topY < bottomY) {
-            return false;
+            return;
         }
         if (!(this.bedrock instanceof StructuredGeology structured)) {
-            return GeologySampler.super.fillColumnSpan(
-                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY
+            GeologySampler.super.fillColumnSpan(
+                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out
             );
+            return;
         }
         if (terrainScale <= 0 || !Float.isFinite(cell.height)) {
-            return structured.fillStructuredSpan(
-                x, z, topY, bottomY, 0.0F, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY
+            structured.fillStructuredSpan(
+                x, z, topY, bottomY, 0.0F, mesaWeight, oreCompatibleOnly, fallbackState, out
             );
+            return;
         }
         double surface = (double) cell.height * terrainScale;
         boolean hasPaletteOverlay = this.decoration.terrainPalettes() > 0
@@ -97,18 +98,16 @@ public record TerrainStrata(GeologySampler bedrock, long seed, int seaLevel, Dec
             && !cell.terrain.isWetland()
             && (cell.terrain.isVolcano() || cell.terrain.isCoast() || cell.terrain == TerrainType.ISLAND_BEACH);
         int curTop = topY;
-        boolean anyGravel = false;
         if (hasPaletteOverlay) {
             double paletteFloor = surface - PALETTE_DEPTH;
             if ((double) curTop >= paletteFloor) {
-                int paletteBottom = Math.max(bottomY, (int) Math.ceil(paletteFloor));
-                if (GeologySampler.super.fillColumnSpan(
-                        x, z, curTop, paletteBottom, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY)) {
-                    anyGravel = true;
-                }
+                int paletteBottom = LayeredGeology.clampWorldLower(paletteFloor, bottomY, curTop);
+                GeologySampler.super.fillColumnSpan(
+                    x, z, curTop, paletteBottom, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out
+                );
                 curTop = paletteBottom - 1;
                 if (curTop < bottomY) {
-                    return anyGravel;
+                    return;
                 }
             }
         }
@@ -120,36 +119,30 @@ public record TerrainStrata(GeologySampler bedrock, long seed, int seaLevel, Dec
         if (cliffExposure > 0.0F) {
             double upper = Math.nextUp(surface + 1.0);
             if ((double) curTop >= upper) {
-                int aboveBottom = Math.max(bottomY, (int) Math.ceil(upper));
-                if ((double) aboveBottom < upper) aboveBottom++;
-                if (structured.fillStructuredSpan(
-                        x, z, curTop, aboveBottom, 0.0F, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY)) {
-                    anyGravel = true;
-                }
+                int aboveBottom = LayeredGeology.clampWorldLower(upper, bottomY, curTop);
+                structured.fillStructuredSpan(
+                    x, z, curTop, aboveBottom, 0.0F, mesaWeight, oreCompatibleOnly, fallbackState, out
+                );
                 curTop = aboveBottom - 1;
                 if (curTop < bottomY) {
-                    return anyGravel;
+                    return;
                 }
             }
             double cliffBase = surface - CLIFF_DEPTH;
             if ((double) curTop >= cliffBase) {
-                int accentBottom = Math.max(bottomY, (int) Math.ceil(cliffBase));
-                if ((double) accentBottom < cliffBase) accentBottom++;
-                if (structured.fillStructuredSpan(
-                        x, z, curTop, accentBottom, cliffExposure, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY)) {
-                    anyGravel = true;
-                }
+                int accentBottom = LayeredGeology.clampWorldLower(cliffBase, bottomY, curTop);
+                structured.fillStructuredSpan(
+                    x, z, curTop, accentBottom, cliffExposure, mesaWeight, oreCompatibleOnly, fallbackState, out
+                );
                 curTop = accentBottom - 1;
                 if (curTop < bottomY) {
-                    return anyGravel;
+                    return;
                 }
             }
         }
-        if (structured.fillStructuredSpan(
-                x, z, curTop, bottomY, 0.0F, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY)) {
-            anyGravel = true;
-        }
-        return anyGravel;
+        structured.fillStructuredSpan(
+            x, z, curTop, bottomY, 0.0F, mesaWeight, oreCompatibleOnly, fallbackState, out
+        );
     }
 
     private static RockSample atBoundary(RockSample rock, double boundary) {

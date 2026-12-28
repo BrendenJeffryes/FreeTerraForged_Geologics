@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.serialization.Lifecycle;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.GeologySettings.Decoration;
-import etcodehome.freeterraforged.data.worldgen.preset.settings.GeologySettings.Igneous;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.GeologySettings.Outcrops;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.Preset;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.Presets;
@@ -15,8 +14,6 @@ import etcodehome.freeterraforged.world.worldgen.cell.Cell;
 import etcodehome.freeterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import etcodehome.freeterraforged.world.worldgen.cell.rivermap.RiverZone;
 import etcodehome.freeterraforged.world.worldgen.geology.RockType;
-import etcodehome.freeterraforged.world.worldgen.geology.StructuredGeology;
-import etcodehome.freeterraforged.world.worldgen.geology.StructuredGeology.Formation;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.MappedRegistry;
@@ -54,48 +51,6 @@ class DecorativeStrataIsolationTest {
     }
 
     @Test
-    void igneousBodiesReachExposedElevationsInLowAndHighTerrain() {
-        var preset = Presets.makeFTFDefault();
-        var settings = preset.miscellaneous();
-        var igneous = new Igneous(true, true, true, false);
-        var geology = settings.geology.withIgneous(igneous);
-        try (var context = context(preset)) {
-            int seaLevel = context.levels.waterLevel;
-            var formations = StructuredGeology.create(42, settings.strataRegionSize, seaLevel,
-                settings.geologicalTilt, settings.geologicalFolding, geology);
-            var terrain = new Cell();
-            int low = 0;
-            int high = 0;
-            int lowHits = 0;
-            int highHits = 0;
-            // Sample across multiple magmatic belts (~6 km x 5 km) so clustered larger bodies are well-represented.
-            for (int z = -17_000; z <= -12_000; z += 73) {
-                for (int x = -8_000; x <= -2_000; x += 79) {
-                    context.lookup.applyCell(terrain.reset(), x, z, false, false);
-                    int height = context.levels.scale(terrain.height);
-                    if (height <= seaLevel || (height > seaLevel + 36 && height < seaLevel + 60)) continue;
-                    boolean exposed = false;
-                    for (int y = height - 3; y >= height - 15; y -= 3) {
-                        Formation formation = formations.formationAt(x, y, z);
-                        exposed |= formation != null && formation != Formation.DIKE && formation != Formation.AUREOLE;
-                    }
-                    if (height <= seaLevel + 36) {
-                        low++;
-                        if (exposed) lowHits++;
-                    } else {
-                        high++;
-                        if (exposed) highHits++;
-                    }
-                }
-            }
-            assertTrue(low >= 200 && high >= 100, "Sample must include lowland and upland terrain");
-        // Intrusions cluster, so a sample can contain broad lowland areas with little magmatism.
-        assertTrue(lowHits >= low * 0.05, "Lowland intrusions near exposed elevations: " + lowHits + "/" + low);
-            assertTrue(highHits >= high * 0.12, "Upland intrusions near exposed elevations: " + highHits + "/" + high);
-        }
-    }
-
-    @Test
     void decorativeLayersLeaveTerrainErosionAndWaterUnchanged() {
         Preset baseline = Presets.makeFTFDefault();
         Preset decorated = baseline.copy();
@@ -105,8 +60,7 @@ class DecorativeStrataIsolationTest {
         var settings = decorated.miscellaneous().geology;
         decorated.miscellaneous().geology = settings.withFaultThrow(96)
             .withLayers(settings.layers().withBedThicknessScale(1.5F))
-            .withDecoration(new Decoration(1, 1, 1, new Outcrops(1, 1)))
-            .withIgneous(new Igneous(true, true, true, true));
+            .withDecoration(new Decoration(1, 1, 1, new Outcrops(1)));
 
         try (var normal = context(baseline); var strata = context(decorated)) {
             int eroded = 0;

@@ -46,14 +46,5 @@ public enum RockType {
     ALTERED_TUFF,
     MESA_SANDSTONE,
     ORANGE_CLAYSTONE,
-    OCHRE_CLAYSTONE;
-
-    RockType baked() {
-        return switch (this) {
-            case LIMESTONE, CALCITE, DRIPSTONE, MARBLE, CHALK, MARL -> MARBLE;
-            case SANDSTONE, PALE_SANDSTONE, RED_SANDSTONE, MESA_SANDSTONE, QUARTZITE -> QUARTZITE;
-            case GYPSUM -> GYPSUM;
-            default -> HORNFELS;
-        };
-    }
+    OCHRE_CLAYSTONE
 }

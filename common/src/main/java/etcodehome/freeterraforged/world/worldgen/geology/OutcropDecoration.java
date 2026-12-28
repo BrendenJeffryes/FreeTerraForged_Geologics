@@ -6,7 +6,6 @@ import etcodehome.freeterraforged.world.worldgen.cell.Cell;
 import etcodehome.freeterraforged.world.worldgen.cell.filter.ChunkFilterGrid;
 import etcodehome.freeterraforged.world.worldgen.cell.terrain.TerrainCategory;
 import etcodehome.freeterraforged.world.worldgen.geology.GeologySampler.Bedding;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
@@ -55,7 +54,7 @@ public final class OutcropDecoration {
     /**
      * Computes the lowest cardinal-neighbor surface Y for a padded chunk cell, matching
      * {@link Column#lowestY}. Any block strictly below {@code surfaceY} and at or below this Y
-     * is provably untouched by outcrop weathering or crevice shading.
+     * is provably untouched by crevice shading.
      */
     public static int quickLowestY(int localX, int localZ, int surfaceY, Cell[] cells, int terrainScale) {
         double center = ChunkFilterGrid.getPaddedCell(cells, localX, localZ).height * terrainScale;
@@ -76,7 +75,7 @@ public final class OutcropDecoration {
     }
 
     public @Nullable Column column(int x, int z, int surfaceY, @Nullable Cell[] cells, int terrainScale, float mesaWeight) {
-        if (cells == null || cells.length < ChunkFilterGrid.HOLDER_ARRAY_LENGTH) return null;
+        if (this.shading == null || cells == null || cells.length < ChunkFilterGrid.HOLDER_ARRAY_LENGTH) return null;
         int localX = x & 15;
         int localZ = z & 15;
         double center = ChunkFilterGrid.getPaddedCell(cells, localX, localZ).height * terrainScale;
@@ -226,16 +225,12 @@ public final class OutcropDecoration {
     }
 
     public final class Column {
-        private final int x, z, surfaceY;
-        private final int westY, eastY, northY, southY, lowestY;
+        private final int x, z, surfaceY, lowestY;
         private final double slopeX, slopeZ;
-        private double patch = Double.NaN;
         private final List<Crevice> crevices;
         private final double groundDist, faceHeight, roundness;
         private final int groundY;
         private final float mesaWeight;
-        private Bedding lastBed;
-        private double bedX, bedZ, bedLength;
 
         Column(int x, int z, int surfaceY, double west, double east, double north, double south) {
             this(x, z, surfaceY, west, east, north, south, List.of(), Double.POSITIVE_INFINITY, Integer.MIN_VALUE, 0, 0, 0);
@@ -247,11 +242,11 @@ public final class OutcropDecoration {
             this.x = x;
             this.z = z;
             this.surfaceY = surfaceY;
-            this.westY = surfaceY + (int) Math.round(west);
-            this.eastY = surfaceY + (int) Math.round(east);
-            this.northY = surfaceY + (int) Math.round(north);
-            this.southY = surfaceY + (int) Math.round(south);
-            this.lowestY = Math.min(Math.min(this.westY, this.eastY), Math.min(this.northY, this.southY));
+            int westY = surfaceY + (int) Math.round(west);
+            int eastY = surfaceY + (int) Math.round(east);
+            int northY = surfaceY + (int) Math.round(north);
+            int southY = surfaceY + (int) Math.round(south);
+            this.lowestY = Math.min(Math.min(westY, eastY), Math.min(northY, southY));
             this.slopeX = (east - west) * 0.5;
             this.slopeZ = (south - north) * 0.5;
             this.crevices = crevices;
@@ -262,19 +257,9 @@ public final class OutcropDecoration {
             this.mesaWeight = mesaWeight;
         }
 
-        private double patch() {
-            double p = this.patch;
-            if (Double.isNaN(p)) {
-                p = 0.5 + 0.5 * LayeredGeology.noise(seed + 2969, this.x / 24.0, this.z / 24.0);
-                this.patch = p;
-            }
-            return p;
-        }
-
         public BlockState decorate(int y, BlockState rock, boolean oreCompatibleOnly) {
-            BlockState material = this.weatherBedding(y, rock, oreCompatibleOnly);
             if (shading == null || y > this.surfaceY || (y < this.surfaceY && y <= this.lowestY)
-                || material.is(Blocks.GRAVEL) || material.is(Blocks.PACKED_MUD)) return material;
+                || rock.is(Blocks.GRAVEL) || rock.is(Blocks.PACKED_MUD)) return rock;
             double creviceStrength = y <= this.lowestY ? 0 : this.paintedCrevice(y);
             if (y > this.lowestY) {
                 for (Crevice crevice : this.crevices) {
@@ -293,10 +278,10 @@ public final class OutcropDecoration {
                 double softContinuity = 0.92 + 0.08 * LayeredGeology.noise(seed + 3083, (this.x - 0.51 * this.z) / 13, y / 7.0);
                 shade = Math.max(shade, baseStrength * softContinuity);
             }
-            if (shade < 0.84 - 0.62 * settings.creviceShading()) return material;
+            if (shade < 0.84 - 0.62 * settings.creviceShading()) return rock;
             Bedding bed = bedrock.bedding(this.x, y, this.z, this.mesaWeight);
-            return bed == null || bed.sequence() == null ? material
-                : shading.shade(material, bed.sequence(), Math.min(1, shade) * settings.creviceShading(), oreCompatibleOnly);
+            return bed == null || bed.sequence() == null ? rock
+                : shading.shade(rock, bed.sequence(), Math.min(1, shade) * settings.creviceShading(), oreCompatibleOnly);
         }
 
         private double paintedCrevice(int y) {
@@ -310,89 +295,5 @@ public final class OutcropDecoration {
             double exposure = Math.min(1, (y - this.lowestY + 1) / 3.0);
             return 0.90 * line * exposure;
         }
-
-        private BlockState weatherBedding(int y, BlockState rock, boolean oreCompatibleOnly) {
-            if (settings.weathering() == 0) return rock;
-            boolean top = y == this.surfaceY;
-            if (y > this.surfaceY || (!top && y <= this.lowestY) || rock.is(Blocks.GRAVEL)
-                || rock.is(Blocks.PACKED_MUD) || rock.is(Blocks.SANDSTONE) || rock.is(Blocks.RED_SANDSTONE)) {
-                return rock;
-            }
-            double patchVal = this.patch();
-            if (patchVal <= 1 - settings.weathering()) return rock;
-
-            Bedding bed = bedrock.bedding(this.x, y, this.z, this.mesaWeight);
-            if (bed == null) return rock;
-            this.matchBedNormal(bed);
-            if (this.bedLength == 0) return rock;
-            // A dip slope is a staircase at block scale. Use its slope for the treads and short risers.
-            boolean useSlope = top || this.surfaceY - this.lowestY <= 3;
-            double alignment = this.beddingAlignment(y, useSlope);
-            double alignmentWeight = Math.clamp((alignment - 0.8) / 0.17, 0, 1);
-            if (patchVal <= 1 - settings.weathering() * alignmentWeight) return rock;
-            BlockState material = weathered(rock, oreCompatibleOnly);
-            return oreCompatibleOnly && !material.is(BlockTags.STONE_ORE_REPLACEABLES) ? rock : material;
-        }
-
-        private double beddingAlignment(int y, boolean useSlope) {
-            if (useSlope) {
-                double length = Math.sqrt(1 + this.slopeX * this.slopeX + this.slopeZ * this.slopeZ);
-                return Math.abs(1 + this.slopeX * this.bedX + this.slopeZ * this.bedZ) / (length * this.bedLength);
-            }
-            int dx = (y > this.eastY ? 1 : 0) - (y > this.westY ? 1 : 0);
-            int dz = (y > this.southY ? 1 : 0) - (y > this.northY ? 1 : 0);
-            // Opposite exposed faces can cancel on narrow spires. Use their least aligned axis.
-            if (dx == 0 && dz == 0) {
-                return Math.min(y > this.eastY ? Math.abs(this.bedX) / this.bedLength : 1,
-                    y > this.southY ? Math.abs(this.bedZ) / this.bedLength : 1);
-            }
-            return Math.abs(dx * this.bedX + dz * this.bedZ) / (Math.hypot(dx, dz) * this.bedLength);
-        }
-
-        private void matchBedNormal(Bedding bed) {
-            if (bed.equals(this.lastBed)) return;
-            this.lastBed = bed;
-            double west = bedrock.matchingBeddingLowerY(this.x - 1, this.z, bed);
-            if (Double.isNaN(west)) {
-                this.bedLength = 0;
-                return;
-            }
-            double east = bedrock.matchingBeddingLowerY(this.x + 1, this.z, bed);
-            if (Double.isNaN(east)) {
-                this.bedLength = 0;
-                return;
-            }
-            double north = bedrock.matchingBeddingLowerY(this.x, this.z - 1, bed);
-            if (Double.isNaN(north)) {
-                this.bedLength = 0;
-                return;
-            }
-            double south = bedrock.matchingBeddingLowerY(this.x, this.z + 1, bed);
-            if (Double.isNaN(south)) {
-                this.bedLength = 0;
-                return;
-            }
-            this.bedX = (east - west) * 0.5;
-            this.bedZ = (south - north) * 0.5;
-            this.bedLength = Math.sqrt(1 + this.bedX * this.bedX + this.bedZ * this.bedZ);
-        }
-
-    }
-
-    private static BlockState weathered(BlockState rock, boolean oreCompatibleOnly) {
-        if (rock.is(Blocks.STONE) || rock.is(Blocks.ANDESITE)) {
-            return (oreCompatibleOnly ? Blocks.ANDESITE : Blocks.TUFF).defaultBlockState();
-        }
-        if (rock.is(Blocks.CALCITE) || rock.is(Blocks.DIORITE)) {
-            return (oreCompatibleOnly || rock.is(Blocks.CALCITE) ? Blocks.DIORITE : Blocks.CALCITE).defaultBlockState();
-        }
-        if (rock.is(Blocks.GRANITE) || rock.is(Blocks.DRIPSTONE_BLOCK)) {
-            return (oreCompatibleOnly || rock.is(Blocks.DRIPSTONE_BLOCK) ? Blocks.GRANITE : Blocks.DRIPSTONE_BLOCK).defaultBlockState();
-        }
-        if (rock.is(Blocks.TUFF)) return Blocks.ANDESITE.defaultBlockState();
-        if (rock.is(Blocks.BASALT) || rock.is(Blocks.BLACKSTONE) || rock.is(Blocks.DEEPSLATE)) {
-            return Blocks.TUFF.defaultBlockState();
-        }
-        return rock;
     }
 }

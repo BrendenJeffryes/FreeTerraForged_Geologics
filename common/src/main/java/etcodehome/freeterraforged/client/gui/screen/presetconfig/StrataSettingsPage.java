@@ -45,7 +45,6 @@ final class StrataSettingsPage extends PresetEditorPage {
         var layers = settings.geology.layers();
         var decoration = settings.geology.decoration();
         var outcrops = decoration.outcrops();
-        var igneous = settings.geology.igneous();
 
         this.screen.removeWidgetFromScreen(this.right);
         int gap = 12;
@@ -71,9 +70,6 @@ final class StrataSettingsPage extends PresetEditorPage {
             settings.geology = settings.geology.withDecoration(settings.geology.decoration().withRegionalBeds(value)));
         this.addSlider(decoration.terrainPalettes(), 0, 1, "freeterraforged.gui.slider.terrainPalettes", value ->
             settings.geology = settings.geology.withDecoration(settings.geology.decoration().withTerrainPalettes(value)));
-        this.addSlider(outcrops.weathering(), 0, 1, "freeterraforged.gui.slider.beddingWeathering", value ->
-            settings.geology = settings.geology.withDecoration(settings.geology.decoration().withOutcrops(
-                settings.geology.decoration().outcrops().withWeathering(value))));
         this.addSlider(outcrops.creviceShading(), 0, 1, "freeterraforged.gui.slider.creviceShading", value ->
             settings.geology = settings.geology.withDecoration(settings.geology.decoration().withOutcrops(
                 settings.geology.decoration().outcrops().withCreviceShading(value))));
@@ -89,16 +85,6 @@ final class StrataSettingsPage extends PresetEditorPage {
             value -> settings.geologicalFolding = value);
         this.addSlider(settings.geology.faultThrow(), 0, 96, "freeterraforged.gui.slider.faultThrow",
             value -> settings.geology = settings.geology.withFaultThrow(value));
-        this.addToggle(settings.geology.intrusions(), "freeterraforged.gui.button.geologicalIntrusions",
-            value -> settings.geology = settings.geology.withIntrusions(value));
-        this.addToggle(igneous.plutons(), "freeterraforged.gui.button.plutons",
-            value -> settings.geology = settings.geology.withIgneous(settings.geology.igneous().withPlutons(value)));
-        this.addToggle(igneous.diapirs(), "freeterraforged.gui.button.diapirs",
-            value -> settings.geology = settings.geology.withIgneous(settings.geology.igneous().withDiapirs(value)));
-        this.addToggle(igneous.sills(), "freeterraforged.gui.button.sills",
-            value -> settings.geology = settings.geology.withIgneous(settings.geology.igneous().withSills(value)));
-        this.addToggle(igneous.regionalHistory(), "freeterraforged.gui.button.regional_history",
-            value -> settings.geology = settings.geology.withIgneous(settings.geology.igneous().withRegionalHistory(value)));
         this.addToggle(settings.geology.unconformities(), "freeterraforged.gui.button.unconformities",
             value -> settings.geology = settings.geology.withUnconformities(value));
         this.addSlider(layers.bedThicknessScale(), Layers.MIN_BED_SCALE, Layers.MAX_BED_SCALE,
@@ -138,16 +124,8 @@ final class StrataSettingsPage extends PresetEditorPage {
             () -> this.span, () -> this.centerY, () -> this.slice, x, previewY, width, height);
         this.screen.addWidgetToScreen(this.preview);
         this.screen.addWidgetToScreen(Button.builder(Component.translatable("freeterraforged.gui.button.nextStrataSlice"),
-            button -> {
-                this.slice = StrataPreview.nextSlice(this.slice, settings.geology);
-                var focus = this.preview.focusForSlice(this.slice);
-                if (focus != null) {
-                    this.span = StrataPreview.IMAGE_WIDTH;
-                    this.centerY = focus.y();
-                    spanSlider.setNormalizedValue(spanSlider.getSliderValue(this.span));
-                    elevationSlider.setNormalizedValue(elevationSlider.getSliderValue(this.centerY));
-                }
-            }).bounds(x, top, width, 20).tooltip(Tooltips.create("freeterraforged.gui.button.nextStrataSlice")).build());
+            button -> this.slice = StrataPreview.nextSlice(this.slice))
+            .bounds(x, top, width, 20).tooltip(Tooltips.create("freeterraforged.gui.button.nextStrataSlice")).build());
     }
 
     private void placePreviewSlider(Slider slider, int x, int y, int width) {

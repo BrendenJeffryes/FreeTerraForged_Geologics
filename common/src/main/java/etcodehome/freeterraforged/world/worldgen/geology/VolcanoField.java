@@ -8,7 +8,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Analytical proximity to stratovolcanoes for sedimentary-to-volcanic transitions and radial intrusions. */
+/** Analytical proximity to stratovolcanoes for sedimentary-to-volcanic strata transitions. */
 public final class VolcanoField {
     private static final double OUTER_INFLUENCE_SCALE = 1.30;
     private static final int TILE_SHIFT = 7;
@@ -17,8 +17,7 @@ public final class VolcanoField {
 
     public record Volcano(double centerX, double centerZ, double coneRadius, long hash) {}
 
-    public record Sample(Volcano volcano, double dx, double dz, double distance,
-                         double volcanicWeight, double magmaticBoost) {
+    public record Sample(Volcano volcano, double dx, double dz, double distance, double volcanicWeight) {
         public double normalizedRadius() {
             return this.distance / this.volcano.coneRadius();
         }
@@ -74,8 +73,7 @@ public final class VolcanoField {
                     + 0.06 * cache.lobeWorldNoise.eval(volcano.hash() + 431, x / 140.0, z / 140.0);
                 double effectiveR = ratio + lobeWarp;
                 double volcanicWeight = smoothstep(1.06, 0.46, effectiveR);
-                double magmaticBoost = 0.60 * smoothstep(1.25, 0.60, ratio);
-                best = new Sample(volcano, dx, dz, dist, volcanicWeight, magmaticBoost);
+                best = new Sample(volcano, dx, dz, dist, volcanicWeight);
             }
         }
         cache.sampleX = x;
@@ -83,11 +81,6 @@ public final class VolcanoField {
         cache.lastSample = best;
         cache.sampleValid = true;
         return best;
-    }
-
-    public double magmaticBoost(double x, double z) {
-        Sample sample = this.sample((int) Math.round(x), (int) Math.round(z));
-        return sample == null ? 0 : sample.magmaticBoost();
     }
 
     private Volcano[] candidatesAt(int x, int z, TileCache cache) {

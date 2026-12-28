@@ -3,7 +3,6 @@ package etcodehome.freeterraforged.world.worldgen.geology;
 import etcodehome.freeterraforged.world.worldgen.cell.Cell;
 import etcodehome.freeterraforged.world.worldgen.cell.rivermap.RiverZone;
 import etcodehome.freeterraforged.world.worldgen.surface.rule.GeologicalSurfaceRules;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
@@ -42,7 +41,7 @@ public record RiverSubstrate(GeologySampler bedrock, long seed) implements Geolo
     }
 
     @Override
-    public boolean fillColumnSpan(
+    public void fillColumnSpan(
             int x,
             int z,
             int topY,
@@ -52,68 +51,62 @@ public record RiverSubstrate(GeologySampler bedrock, long seed) implements Geolo
             float mesaWeight,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
-            BlockState[] out,
-            int outBaseY
+            ColumnSpans out
     ) {
         if (topY < bottomY) {
-            return false;
+            return;
         }
         if (terrainScale <= 0 || !Float.isFinite(cell.height)) {
-            return this.bedrock.fillColumnSpan(
-                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY
+            this.bedrock.fillColumnSpan(
+                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out
             );
+            return;
         }
         boolean channel = isChannel(cell);
         RiverZone zone = cell.riverZone;
         if (!channel && zone != RiverZone.Banks && zone != RiverZone.ValleyFloor) {
-            return this.bedrock.fillColumnSpan(
-                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY
+            this.bedrock.fillColumnSpan(
+                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out
             );
+            return;
         }
         double top = (double) cell.height * terrainScale;
         double texture = LayeredGeology.noise(this.seed + 1879, x / 32.0, z / 32.0);
         double depth = initialDepth(cell, channel, texture);
         if (depth < 0.05) {
-            return this.bedrock.fillColumnSpan(
-                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY
+            this.bedrock.fillColumnSpan(
+                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out
             );
+            return;
         }
         double bottom = top - depth;
         if ((double) topY < bottom) {
-            return this.bedrock.fillColumnSpan(
-                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY
+            this.bedrock.fillColumnSpan(
+                x, z, topY, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out
             );
+            return;
         }
-        boolean anyGravel = false;
         int curTop = topY;
         if ((double) curTop >= top) {
-            int aboveBottom = Math.max(bottomY, (int) Math.ceil(top));
-            if ((double) aboveBottom < top) aboveBottom++;
-            if (this.bedrock.fillColumnSpan(
-                    x, z, curTop, aboveBottom, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY)) {
-                anyGravel = true;
-            }
+            int aboveBottom = LayeredGeology.clampWorldLower(top, bottomY, curTop);
+            this.bedrock.fillColumnSpan(
+                x, z, curTop, aboveBottom, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out
+            );
             curTop = aboveBottom - 1;
-            if (curTop < bottomY) return anyGravel;
+            if (curTop < bottomY) return;
         }
         if ((double) curTop >= bottom) {
-            int depositBottom = Math.max(bottomY, (int) Math.ceil(bottom));
-            if ((double) depositBottom < bottom) depositBottom++;
+            int depositBottom = LayeredGeology.clampWorldLower(bottom, bottomY, curTop);
             RockType material = channel || texture > 0.35 ? RockType.GRAVEL : RockType.PACKED_MUD;
             BlockState state = GeologicalSurfaceRules.materialFor(material, oreCompatibleOnly);
             if (state == null) state = fallbackState;
-            if (state != null && state.is(Blocks.GRAVEL)) anyGravel = true;
-            for (int i = depositBottom - outBaseY; i <= curTop - outBaseY; i++) {
-                out[i] = state;
-            }
+            out.add(curTop, depositBottom, state);
             curTop = depositBottom - 1;
-            if (curTop < bottomY) return anyGravel;
+            if (curTop < bottomY) return;
         }
-        if (this.bedrock.fillColumnSpan(
-                x, z, curTop, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out, outBaseY)) {
-            anyGravel = true;
-        }
-        return anyGravel;
+        this.bedrock.fillColumnSpan(
+            x, z, curTop, bottomY, cell, terrainScale, mesaWeight, oreCompatibleOnly, fallbackState, out
+        );
     }
 
     private static boolean isChannel(Cell cell) {
