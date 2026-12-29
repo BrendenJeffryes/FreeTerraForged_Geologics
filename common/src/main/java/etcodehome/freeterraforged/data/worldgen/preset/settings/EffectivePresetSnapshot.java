@@ -3,7 +3,6 @@ package etcodehome.freeterraforged.data.worldgen.preset.settings;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
 
-import etcodehome.freeterraforged.data.worldgen.preset.settings.ClimateSettings.BiomeNoise;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.ClimateSettings.BiomeShape;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.ClimateSettings.RangeValue;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.RiverSettings.Channel;
@@ -116,7 +115,6 @@ public final class EffectivePresetSnapshot {
 		result.add("temperature", range(settings.temperature));
 		result.add("moisture", range(settings.moisture));
 		result.add("biomeShape", biomeShape(settings.biomeShape));
-		result.add("biomeEdgeShape", biomeNoise(settings.biomeEdgeShape));
 		result.addProperty("altitudeCoolingStrength", settings.altitudeCoolingStrength);
 		result.addProperty("rainShadowStrength", settings.rainShadowStrength);
 		result.addProperty("coastalMoistureBoost", settings.coastalMoistureBoost);
@@ -144,20 +142,8 @@ public final class EffectivePresetSnapshot {
 		result.addProperty("undergroundBiomeCoverage", settings.undergroundBiomeCoverage);
 		result.addProperty("undergroundBiomeClimateInfluence", settings.undergroundBiomeClimateInfluence);
 		result.addProperty("undergroundBiomeBanding", settings.undergroundBiomeBanding);
-		result.addProperty("macroNoiseSize", settings.macroNoiseSize);
 		result.addProperty("biomeWarpScale", settings.biomeWarpScale);
 		result.addProperty("biomeWarpStrength", settings.biomeWarpStrength);
-		return result;
-	}
-
-	private static JsonObject biomeNoise(BiomeNoise settings) {
-		JsonObject result = new JsonObject();
-		result.addProperty("type", settings.type.getSerializedName());
-		result.addProperty("scale", settings.scale);
-		result.addProperty("octaves", settings.octaves);
-		result.addProperty("gain", settings.gain);
-		result.addProperty("lacunarity", settings.lacunarity);
-		result.addProperty("strength", settings.strength);
 		return result;
 	}
 
