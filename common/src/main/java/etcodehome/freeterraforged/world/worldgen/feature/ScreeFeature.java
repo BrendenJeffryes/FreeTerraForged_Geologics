@@ -157,7 +157,9 @@ public class ScreeFeature extends Feature<Config> {
                     pos.set(worldX, surfaceY, worldZ);
 
                     if(biome.is(Biomes.DESERT)) {
-                        erodeDesert(desertErosionVariance, levels, chunk, cell, pos, surfaceY);
+                        if (surfaceY <= scaledY) {
+                            erodeDesert(desertErosionVariance, levels, chunk, cell, pos, surfaceY);
+                        }
                         continue;
                     }
 
@@ -203,6 +205,19 @@ public class ScreeFeature extends Feature<Config> {
     }
 
     private static void erodeDesert(Noise variance, Levels levels, ChunkAccess chunk, Cell cell, BlockPos.MutableBlockPos pos, int surfaceY) {
+        if (cell.terrain.isRiver() || cell.terrain.isLake() || cell.terrain.isWetland() || cell.erosionMask) {
+            return;
+        }
+
+        if (surfaceY > levels.scale(cell.height)) {
+            return;
+        }
+
+        BlockState top = chunk.getBlockState(pos.setY(surfaceY));
+        if (top.isAir() || !top.getFluidState().isEmpty()) {
+            return;
+        }
+
         float min = levels.ground(10);
         float threshold = levels.ground(40);
 
@@ -231,7 +246,12 @@ public class ScreeFeature extends Feature<Config> {
             }
 
             for (int dy = 0; dy < 4; dy++) {
-                chunk.setBlockState(pos.setY(surfaceY - dy), state, false);
+                pos.setY(surfaceY - dy);
+                BlockState existing = chunk.getBlockState(pos);
+                if (existing.isAir() || !existing.getFluidState().isEmpty()) {
+                    continue;
+                }
+                chunk.setBlockState(pos, state, false);
             }
         }
     }

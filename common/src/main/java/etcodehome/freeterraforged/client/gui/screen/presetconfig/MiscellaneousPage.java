@@ -10,10 +10,11 @@ import etcodehome.freeterraforged.data.worldgen.preset.settings.MiscellaneousSet
 import etcodehome.freeterraforged.data.worldgen.preset.settings.Preset;
 
 public class MiscellaneousPage extends PresetEditorPage {
+	private CycleButton<Boolean> naturalSnowDecorator;
 	private CycleButton<Boolean> smoothLayerDecorator;
 	private CycleButton<Boolean> snowCoversSmallPlants;
+	private CycleButton<Boolean> snowUnderLeaves;
 	private CycleButton<Boolean> plainStoneErosion;
-	private CycleButton<Boolean> naturalSnowDecorator;
 	private CycleButton<Boolean> customBiomeFeatures;
 	private CycleButton<Boolean> vanillaSprings;
 	private CycleButton<Boolean> vanillaLavaLakes;
@@ -37,6 +38,10 @@ public class MiscellaneousPage extends PresetEditorPage {
 		Preset preset = this.preset.getPreset();
 		MiscellaneousSettings miscellaneous = preset.miscellaneous();
 		
+		this.naturalSnowDecorator = PresetWidgets.createToggle(miscellaneous.naturalSnowDecorator, "freeterraforged.gui.button.naturalSnowDecorator", (button, value) -> {
+			miscellaneous.naturalSnowDecorator = value;
+			this.screen.onPresetMutated();
+		});
 		this.smoothLayerDecorator = PresetWidgets.createToggle(miscellaneous.smoothLayerDecorator, "freeterraforged.gui.button.smoothLayerDecorator", (button, value) -> {
 			miscellaneous.smoothLayerDecorator = value;
 			this.screen.onPresetMutated();
@@ -45,12 +50,12 @@ public class MiscellaneousPage extends PresetEditorPage {
 			miscellaneous.snowCoversSmallPlants = value;
 			this.screen.onPresetMutated();
 		});
-		this.plainStoneErosion = PresetWidgets.createToggle(miscellaneous.plainStoneErosion, "freeterraforged.gui.button.stoneErosion", (button, value) -> {
-			miscellaneous.plainStoneErosion = value;
+		this.snowUnderLeaves = PresetWidgets.createToggle(miscellaneous.snowUnderLeaves, "freeterraforged.gui.button.snowUnderLeaves", (button, value) -> {
+			miscellaneous.snowUnderLeaves = value;
 			this.screen.onPresetMutated();
 		});
-		this.naturalSnowDecorator = PresetWidgets.createToggle(miscellaneous.naturalSnowDecorator, "freeterraforged.gui.button.naturalSnowDecorator", (button, value) -> {
-			miscellaneous.naturalSnowDecorator = value;
+		this.plainStoneErosion = PresetWidgets.createToggle(miscellaneous.plainStoneErosion, "freeterraforged.gui.button.stoneErosion", (button, value) -> {
+			miscellaneous.plainStoneErosion = value;
 			this.screen.onPresetMutated();
 		});
 		this.customBiomeFeatures = PresetWidgets.createToggle(miscellaneous.customBiomeFeatures, "freeterraforged.gui.button.customBiomeFeatures", (button, value) -> {
@@ -80,10 +85,14 @@ public class MiscellaneousPage extends PresetEditorPage {
 			return value;
 		});
 		
+		this.left.addWidget(PresetWidgets.createLabel("freeterraforged.gui.label.snow"));
+		this.left.addWidget(this.naturalSnowDecorator);
 		this.left.addWidget(this.smoothLayerDecorator);
 		this.left.addWidget(this.snowCoversSmallPlants);
+		this.left.addWidget(this.snowUnderLeaves);
+
+		this.left.addWidget(PresetWidgets.createLabel("freeterraforged.gui.label.general"));
 		this.left.addWidget(this.plainStoneErosion);
-		this.left.addWidget(this.naturalSnowDecorator);
 		this.left.addWidget(this.customBiomeFeatures);
 		this.left.addWidget(this.vanillaSprings);
 		this.left.addWidget(this.vanillaLavaLakes);

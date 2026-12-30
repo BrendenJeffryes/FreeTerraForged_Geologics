@@ -55,9 +55,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	}
 
 	protected void refreshPreviewsOnly() {
-		if (this.preview2D != null) {
-			this.preview2D.cancelPendingSearch();
-		}
+		this.screen.previewSearch().cancelActiveSearch();
 
 		if (this.preview3D != null) {
 			this.preview3D.regenerate();
@@ -66,6 +64,11 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		if (this.preview2D != null) {
 			this.preview2D.regenerate();
 		}
+	}
+
+	@Override
+	public void onPreviewFrameApplied(Preview2D preview) {
+		this.screen.previewSearch().onPreviewFrameApplied(preview);
 	}
 
 	@Override
@@ -312,50 +315,56 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 			() -> PresetEditorPage.this.screen.width,
 			layout,
 			() -> PresetEditorPage.this.screen.getSettings().worldgenLoadContext(),
+			this::isPreviewUpdating,
 			new PreviewNavigation.Handler() {
 				@Override
 				public void edited() {
-					PresetEditorPage.this.preview2D.cancelPendingSearch();
+					PresetEditorPage.this.screen.previewSearch().onQueryEdited(
+						PresetEditorPage.this.previewNavigation.input().getValue()
+					);
 				}
 
 				@Override
 				public void coordinates(int x, int z) {
+					String query = PresetEditorPage.this.previewNavigation.input().getValue();
+					PresetEditorPage.this.screen.previewSearch().onCoordinatesSubmitted(query);
 					PresetEditorPage.this.setPreviewNavigation(x, z);
 					PresetEditorPage.this.refreshPreviewsOnly();
-					PresetEditorPage.this.previewNavigation.succeeded();
 				}
 
 				@Override
 				public void terrain(String name) {
-					PresetEditorPage.this.previewNavigation.pending();
-					PresetEditorPage.this.preview2D.navigateToTerrain(name, PresetEditorPage.this::completePreviewSearch);
+					String query = PresetEditorPage.this.previewNavigation.input().getValue();
+					PresetEditorPage.this.screen.previewSearch().startTerrainSearch(
+						name, query, PresetEditorPage.this.preview2D
+					);
 				}
 
 				@Override
 				public void biome(String id) {
-					PresetEditorPage.this.previewNavigation.pending();
-					if (!PresetEditorPage.this.renderMode2D.getValue().usesBiomePipeline()) {
-						PresetEditorPage.this.renderMode2D.setValue(RenderMode.ATLAS);
-						PresetEditorPage.this.preview2D.refreshRenderMode(RenderMode.ATLAS);
-					}
-					PresetEditorPage.this.preview2D.navigateToBiome(id, PresetEditorPage.this::completePreviewSearch);
+					String query = PresetEditorPage.this.previewNavigation.input().getValue();
+					PresetEditorPage.this.screen.previewSearch().startBiomeSearch(
+						id, query, PresetEditorPage.this.preview2D
+					);
+				}
+
+				@Override
+				public void invalid(Component reason) {
+					String query = PresetEditorPage.this.previewNavigation.input().getValue();
+					PresetEditorPage.this.screen.previewSearch().onInvalidSubmitted(query, reason);
 				}
 			}
 		);
+		this.screen.previewSearch().attachNavigation(this.previewNavigation);
 		this.screen.addWidgetToScreen(this.previewNavigation.input());
 		this.screen.addWidgetToScreen(this.previewNavigation.submitButton());
 		this.screen.addOverlayWidgetToScreen(this.previewNavigation.suggestionsWidget());
 		this.screen.setPreviewNavigation(this.previewNavigation);
 	}
 
-	private void completePreviewSearch(Preview2D.NavigationResult result) {
-		if (this.previewNavigation != null) {
-			if (result.found()) {
-				this.previewNavigation.searchSucceeded();
-			} else {
-				this.previewNavigation.failed(result.failure());
-			}
-		}
+	private boolean isPreviewUpdating() {
+		return (this.preview2D != null && this.preview2D.isUpdating())
+			|| (this.preview3D != null && this.preview3D.isUpdating());
 	}
 
 	private void initRightPreviewColumn(int columnX, int padding, int offset, int width, int yBase) {
@@ -409,6 +418,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 		if (this.seedEdit != null) this.screen.removeWidgetFromScreen(this.seedEdit);
 		if (this.seedRandomize != null) this.screen.removeWidgetFromScreen(this.seedRandomize);
 		if (this.previewNavigation != null) {
+			this.screen.previewSearch().detachNavigation(this.previewNavigation);
 			this.screen.clearPreviewNavigation(this.previewNavigation);
 			this.screen.removeWidgetFromScreen(this.previewNavigation.input());
 			this.screen.removeWidgetFromScreen(this.previewNavigation.submitButton());
@@ -428,6 +438,7 @@ public abstract class PresetEditorPage extends BisectedPage<PresetConfigScreen, 
 	public void onCancel() {
 		super.onCancel();
 		if (this.previewNavigation != null) {
+			this.screen.previewSearch().detachNavigation(this.previewNavigation);
 			this.screen.clearPreviewNavigation(this.previewNavigation);
 		}
 		this.closePreviews();

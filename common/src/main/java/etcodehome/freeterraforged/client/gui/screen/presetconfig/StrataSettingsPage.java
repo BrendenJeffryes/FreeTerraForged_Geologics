@@ -169,7 +169,7 @@ final class StrataSettingsPage extends PresetEditorPage {
 
     @Override
     public Optional<Page> previous() {
-        return this.draft == null ? Optional.of(new ErosionFilterSettingsPage(this.screen)) : Optional.empty();
+        return this.draft == null ? Optional.of(new GlacierSettingsPage(this.screen)) : Optional.empty();
     }
 
     @Override

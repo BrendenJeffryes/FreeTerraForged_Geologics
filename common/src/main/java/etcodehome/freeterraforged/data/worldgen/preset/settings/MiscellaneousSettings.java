@@ -29,8 +29,9 @@ public class MiscellaneousSettings {
 		Codec.BOOL.fieldOf("vanillaLavaSprings").forGetter((s) -> s.vanillaLavaSprings),
 		Codec.FLOAT.fieldOf("mountainBiomeUsage").forGetter((s) -> s.mountainBiomeUsage),
 		Codec.FLOAT.fieldOf("volcanoBiomeUsage").forGetter((s) -> s.volcanoBiomeUsage),
-		// Optional so presets and worlds saved before this setting existed decode with default enabled.
+		// Optional so presets and worlds saved before these settings existed decode with default enabled.
 		Codec.BOOL.optionalFieldOf("snowCoversSmallPlants", true).forGetter((s) -> s.snowCoversSmallPlants),
+		Codec.BOOL.optionalFieldOf("snowUnderLeaves", true).forGetter((s) -> s.snowUnderLeaves),
 		StrataSettings.CODEC.forGetter(MiscellaneousSettings::strataSettings)
 	).apply(instance, MiscellaneousSettings::new));
 	
@@ -48,6 +49,7 @@ public class MiscellaneousSettings {
     public float mountainBiomeUsage;
     public float volcanoBiomeUsage;
 	public boolean snowCoversSmallPlants;
+	public boolean snowUnderLeaves;
 	public boolean structuredStrata = StrataSettings.DEFAULT.structured;
 	public float geologicalTilt = StrataSettings.DEFAULT.tilt;
 	public float geologicalFolding = StrataSettings.DEFAULT.folding;
@@ -57,10 +59,10 @@ public class MiscellaneousSettings {
 		boolean oreCompatibleStoneOnly, boolean screeDecorator, boolean plainStoneErosion,
 		boolean naturalSnowDecorator, boolean customBiomeFeatures, boolean vanillaSprings,
 		boolean vanillaLavaLakes, boolean vanillaLavaSprings, float mountainBiomeUsage,
-		float volcanoBiomeUsage, boolean snowCoversSmallPlants, StrataSettings strataSettings) {
+		float volcanoBiomeUsage, boolean snowCoversSmallPlants, boolean snowUnderLeaves, StrataSettings strataSettings) {
 		this(smoothLayerDecorator, strataRegionSize, strataDecorator, oreCompatibleStoneOnly, screeDecorator,
 			plainStoneErosion, naturalSnowDecorator, customBiomeFeatures, vanillaSprings, vanillaLavaLakes,
-			vanillaLavaSprings, mountainBiomeUsage, volcanoBiomeUsage, snowCoversSmallPlants);
+			vanillaLavaSprings, mountainBiomeUsage, volcanoBiomeUsage, snowCoversSmallPlants, snowUnderLeaves);
 		this.structuredStrata = strataSettings.structured;
 		this.geologicalTilt = strataSettings.tilt;
 		this.geologicalFolding = strataSettings.folding;
@@ -85,7 +87,8 @@ public class MiscellaneousSettings {
 		boolean vanillaLavaSprings,
 	    float mountainBiomeUsage,
 	    float volcanoBiomeUsage,
-		boolean snowCoversSmallPlants
+		boolean snowCoversSmallPlants,
+		boolean snowUnderLeaves
 	) {
 		this.smoothLayerDecorator = smoothLayerDecorator;
 		this.strataRegionSize = strataRegionSize;
@@ -101,6 +104,26 @@ public class MiscellaneousSettings {
 		this.mountainBiomeUsage = mountainBiomeUsage;
 		this.volcanoBiomeUsage = volcanoBiomeUsage;
 		this.snowCoversSmallPlants = snowCoversSmallPlants;
+		this.snowUnderLeaves = snowUnderLeaves;
+	}
+
+	public MiscellaneousSettings(
+		boolean smoothLayerDecorator,
+		int strataRegionSize,
+		boolean strataDecorator,
+		boolean oreCompatibleStoneOnly,
+		boolean screeDecorator,
+		boolean plainStoneErosion,
+		boolean naturalSnowDecorator,
+		boolean customBiomeFeatures,
+		boolean vanillaSprings,
+		boolean vanillaLavaLakes,
+		boolean vanillaLavaSprings,
+	    float mountainBiomeUsage,
+	    float volcanoBiomeUsage,
+		boolean snowCoversSmallPlants
+	) {
+		this(smoothLayerDecorator, strataRegionSize, strataDecorator, oreCompatibleStoneOnly, screeDecorator, plainStoneErosion, naturalSnowDecorator, customBiomeFeatures, vanillaSprings, vanillaLavaLakes, vanillaLavaSprings, mountainBiomeUsage, volcanoBiomeUsage, snowCoversSmallPlants, true);
 	}
 
 	public MiscellaneousSettings(
@@ -118,11 +141,11 @@ public class MiscellaneousSettings {
 	    float mountainBiomeUsage,
 	    float volcanoBiomeUsage
 	) {
-		this(smoothLayerDecorator, strataRegionSize, strataDecorator, oreCompatibleStoneOnly, screeDecorator, plainStoneErosion, naturalSnowDecorator, customBiomeFeatures, vanillaSprings, vanillaLavaLakes, vanillaLavaSprings, mountainBiomeUsage, volcanoBiomeUsage, true);
+		this(smoothLayerDecorator, strataRegionSize, strataDecorator, oreCompatibleStoneOnly, screeDecorator, plainStoneErosion, naturalSnowDecorator, customBiomeFeatures, vanillaSprings, vanillaLavaLakes, vanillaLavaSprings, mountainBiomeUsage, volcanoBiomeUsage, true, true);
 	}
 	
 	public MiscellaneousSettings copy() {
-		return new MiscellaneousSettings(this.smoothLayerDecorator, this.strataRegionSize, this.strataDecorator, this.oreCompatibleStoneOnly, this.screeDecorator, this.plainStoneErosion, this.naturalSnowDecorator, this.customBiomeFeatures, this.vanillaSprings, this.vanillaLavaLakes, this.vanillaLavaSprings, this.mountainBiomeUsage, this.volcanoBiomeUsage, this.snowCoversSmallPlants, this.strataSettings());
+		return new MiscellaneousSettings(this.smoothLayerDecorator, this.strataRegionSize, this.strataDecorator, this.oreCompatibleStoneOnly, this.screeDecorator, this.plainStoneErosion, this.naturalSnowDecorator, this.customBiomeFeatures, this.vanillaSprings, this.vanillaLavaLakes, this.vanillaLavaSprings, this.mountainBiomeUsage, this.volcanoBiomeUsage, this.snowCoversSmallPlants, this.snowUnderLeaves, this.strataSettings());
 	}
 
 	public static MiscellaneousSettings makeDefault(){
@@ -140,6 +163,7 @@ public class MiscellaneousSettings {
 			false,
 			0.85438144F,
 			0.855F,
+			true,
 			true
 		);
 	}
