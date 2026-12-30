@@ -83,8 +83,6 @@ final class StrataSettingsPage extends PresetEditorPage {
             value -> settings.geologicalTilt = value);
         this.addSlider(settings.geologicalFolding, 0, 2, "freeterraforged.gui.slider.geologicalFolding",
             value -> settings.geologicalFolding = value);
-        this.addSlider(settings.geology.faultThrow(), 0, 96, "freeterraforged.gui.slider.faultThrow",
-            value -> settings.geology = settings.geology.withFaultThrow(value));
         this.addToggle(settings.geology.unconformities(), "freeterraforged.gui.button.unconformities",
             value -> settings.geology = settings.geology.withUnconformities(value));
         this.addSlider(layers.bedThicknessScale(), Layers.MIN_BED_SCALE, Layers.MAX_BED_SCALE,

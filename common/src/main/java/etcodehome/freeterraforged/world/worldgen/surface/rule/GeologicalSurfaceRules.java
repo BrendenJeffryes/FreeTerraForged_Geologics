@@ -589,7 +589,7 @@ public final class GeologicalSurfaceRules {
                 || state.is(Blocks.DRIPSTONE_BLOCK) || state.is(Blocks.PACKED_MUD)
                 || state.is(Blocks.POLISHED_DEEPSLATE)
                 || state.is(Blocks.SMOOTH_QUARTZ)
-                || (state.is(Blocks.COAL_BLOCK) && settings.geology.decoration().outcrops().creviceShading() > 0)
+                || (state.is(Blocks.COAL_BLOCK) && settings.geology.decoration().outcrops().enabled())
                 || usesPaletteBlock(state, settings))) {
             return Blocks.STONE.defaultBlockState();
         }

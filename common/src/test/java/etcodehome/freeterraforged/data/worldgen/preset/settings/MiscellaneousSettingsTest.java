@@ -8,18 +8,20 @@ class MiscellaneousSettingsTest {
     @Test
     void geologicalStructuresSurviveCopyAndJsonAndValidateTheirRanges() {
         var settings = MiscellaneousSettings.makeDefault();
-        settings.geology = new GeologySettings(64, true);
+        settings.geology = new GeologySettings(true);
         var copy = settings.copy();
         var json = MiscellaneousSettings.CODEC.encodeStart(JsonOps.INSTANCE, copy).getOrThrow().getAsJsonObject();
         assertEquals(settings.geology, MiscellaneousSettings.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().geology);
         settings.geology = GeologySettings.DISABLED;
-        assertEquals(64, copy.geology.faultThrow());
-        assertEquals(new GeologySettings(48, false),
-            copy.geology.withFaultThrow(48).withUnconformities(false));
+        assertTrue(copy.geology.unconformities());
+        assertEquals(new GeologySettings(false), copy.geology.withUnconformities(false));
+        // Legacy faultThrow fields from older presets are ignored cleanly on decode.
+        var geologyJson = json.getAsJsonObject("geology");
+        assertFalse(geologyJson.has("faultThrow"));
+        geologyJson.addProperty("faultThrow", 64.0F);
+        assertEquals(copy.geology, MiscellaneousSettings.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().geology);
         json.remove("geology");
         assertEquals(GeologySettings.DEFAULT, MiscellaneousSettings.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().geology);
-        assertThrows(IllegalArgumentException.class, () -> GeologySettings.DEFAULT.withFaultThrow(Float.NaN));
-        assertThrows(IllegalArgumentException.class, () -> GeologySettings.DEFAULT.withFaultThrow(100));
     }
 
     @Test
@@ -39,7 +41,7 @@ class MiscellaneousSettingsTest {
     @Test
     void legacyIgneousFieldsAreIgnoredAndNotSerialized() {
         var preset = Presets.makeFTFDefault();
-        preset.miscellaneous().geology = preset.miscellaneous().geology.withFaultThrow(12);
+        preset.miscellaneous().geology = preset.miscellaneous().geology.withUnconformities(false);
         var copy = preset.miscellaneous().copy();
 
         var json = MiscellaneousSettings.CODEC.encodeStart(JsonOps.INSTANCE, copy).getOrThrow().getAsJsonObject();
@@ -71,7 +73,7 @@ class MiscellaneousSettingsTest {
         assertEquals(0, settings.geology.decoration().outcrops().creviceShading());
         var decoration = GeologySettings.Decoration.DEFAULT.withCliffAccents(0.75F).withRegionalBeds(1)
             .withTerrainPalettes(0.4F).withOutcrops(new GeologySettings.Outcrops(0.8F));
-        settings.geology = settings.geology.withDecoration(decoration).withFaultThrow(12);
+        settings.geology = settings.geology.withDecoration(decoration);
         var json = MiscellaneousSettings.CODEC.encodeStart(JsonOps.INSTANCE, settings.copy()).getOrThrow().getAsJsonObject();
         var decorationJson = json.getAsJsonObject("geology").getAsJsonObject("decoration");
         var outcropsJson = decorationJson.getAsJsonObject("outcrops");
@@ -100,7 +102,9 @@ class MiscellaneousSettingsTest {
         assertEquals(decoration, Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, snapshot)
             .getOrThrow().miscellaneous().geology.decoration());
         outcropsJson.remove("creviceShading");
-        assertEquals(0, MiscellaneousSettings.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().geology.decoration().outcrops().creviceShading());
+        outcropsJson.addProperty("cliffWeathering", 0.5F);
+        var decodedOutcrops = MiscellaneousSettings.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().geology.decoration().outcrops();
+        assertEquals(0, decodedOutcrops.creviceShading());
         decorationJson.remove("outcrops");
         assertEquals(GeologySettings.Outcrops.DEFAULT,
             MiscellaneousSettings.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().geology.decoration().outcrops());

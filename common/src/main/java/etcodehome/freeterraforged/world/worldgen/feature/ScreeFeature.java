@@ -142,6 +142,7 @@ public class ScreeFeature extends Feature<Config> {
                 screeTerrain = null;
             }
             boolean[] erodedToRock = new boolean[16 * 16];
+            boolean[] screeTuff = new boolean[16 * 16];
             boolean[] eligibleBiome = new boolean[16 * 16];
             for(int z = 0; z < 16; z++) {
                 for(int x = 0; x < 16; x++) {
@@ -167,9 +168,13 @@ public class ScreeFeature extends Feature<Config> {
                         if (chunkCells == null && cell.gradient == 0.0F) {
                             generatorContext.lookup.computeSteepness(cell, worldX, worldZ);
                         }
-                        if (erodeColumn(config, levels, rand, clusterNoise, warpX, warpZ, generator, generatorContext,
-                                chunk, cell, pos, surfaceY, chunkCells, screeTerrain)) {
-                            erodedToRock[z * 16 + x] = true;
+                        int colIdx = z * 16 + x;
+                        int erodeOutcome = erodeColumn(config, levels, rand, clusterNoise, warpX, warpZ, generator, generatorContext,
+                                chunk, cell, pos, surfaceY, chunkCells, screeTerrain);
+                        if (erodeOutcome == ERODE_ROCK) {
+                            erodedToRock[colIdx] = true;
+                        } else if (erodeOutcome == ERODE_SCREE_TUFF) {
+                            screeTuff[colIdx] = true;
                         }
                         // remove any foliage that may have generated above
                         pos.setY(surfaceY);
@@ -183,7 +188,7 @@ public class ScreeFeature extends Feature<Config> {
                     && generatorContext.outcropDecoration != null
                     && generatorContext.outcropDecoration.hasShading()) {
                 shadeGroundContacts(config, levels, rand, clusterNoise, warpX, warpZ, generator, generatorContext,
-                    level, chunk, chunkPos, chunkCells, screeTerrain, erodedToRock, eligibleBiome, settings.oreCompatibleStoneOnly);
+                    level, chunk, chunkPos, chunkCells, screeTerrain, erodedToRock, screeTuff, eligibleBiome, settings.oreCompatibleStoneOnly);
             }
             return true;
         } else {
@@ -231,16 +236,20 @@ public class ScreeFeature extends Feature<Config> {
         }
     }
 
-    private static boolean erodeColumn(Config config, Levels levels, Noise rand, Noise clusterNoise, Noise warpX, Noise warpZ,
-                                       ChunkGenerator generator, GeneratorContext context, ChunkAccess chunk, Cell cell,
-                                       BlockPos.MutableBlockPos pos, int surfaceY, @Nullable Cell[] chunkCells,
-                                       @Nullable CellLookup screeTerrain) {
+    private static final int ERODE_NONE = 0;
+    private static final int ERODE_ROCK = 1;
+    private static final int ERODE_SCREE_TUFF = 2;
+
+    private static int erodeColumn(Config config, Levels levels, Noise rand, Noise clusterNoise, Noise warpX, Noise warpZ,
+                                   ChunkGenerator generator, GeneratorContext context, ChunkAccess chunk, Cell cell,
+                                   BlockPos.MutableBlockPos pos, int surfaceY, @Nullable Cell[] chunkCells,
+                                   @Nullable CellLookup screeTerrain) {
         if (cell.terrain.isRiver() || cell.terrain.isWetland()) {
-            return false;
+            return ERODE_NONE;
         }
 
         if (cell.terrain == TerrainType.VOLCANO_PIPE) {
-            return false;
+            return ERODE_NONE;
         }
 
         BlockState top = chunk.getBlockState(pos);
@@ -250,6 +259,7 @@ public class ScreeFeature extends Feature<Config> {
                 generator instanceof NoiseBasedChunkGenerator noiseChunkGenerator
                     ? noiseChunkGenerator.generatorSettings().value().defaultBlock() : Blocks.STONE.defaultBlockState(),
                 steepness);
+            boolean placedScreeTuff = false;
             if (material != top) {
                 // Treat TUFF as a decorative band (like Mossy Cobble) rather than running erodeRock on it
                 if (material.is(FTFBlockTags.ROCK) && !material.is(Blocks.TUFF)) {
@@ -259,13 +269,14 @@ public class ScreeFeature extends Feature<Config> {
                             pos.getX(), pos.getZ(), surfaceY, chunkCells, levels.terrainScaleFactor);
                         erodeGeologicalCover(chunk, pos, surfaceY, context.surfaceGeology, cell,
                             levels.terrainScaleFactor, settings.oreCompatibleStoneOnly, outcrop);
-                        return true;
+                        return ERODE_ROCK;
                     } else {
                         erodeRock(chunk, pos, surfaceY);
                     }
-                    return false;
+                    return ERODE_NONE;
                 } else {
                     ColumnDecorator.fillDownSolid(chunk, pos, surfaceY, surfaceY - 4, material);
+                    placedScreeTuff = material.is(Blocks.TUFF);
                 }
             }
             if (screeTerrain != null) {
@@ -274,15 +285,18 @@ public class ScreeFeature extends Feature<Config> {
             } else {
                 placeScree(config, rand, clusterNoise, warpX, warpZ, chunk, cell, pos, surfaceY, steepness);
             }
+            if (placedScreeTuff) {
+                return ERODE_SCREE_TUFF;
+            }
         }
-        return false;
+        return ERODE_NONE;
     }
 
     private static boolean isSoilCover(BlockState state) {
         return state.is(Blocks.GRASS_BLOCK) || state.is(BlockTags.DIRT);
     }
 
-    static boolean isGroundCover(BlockState state) {
+    public static boolean isGroundCover(BlockState state) {
         return state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT) || state.is(Blocks.COARSE_DIRT)
             || state.is(Blocks.PODZOL) || state.is(Blocks.MYCELIUM) || state.is(Blocks.ROOTED_DIRT)
             || state.is(Blocks.MOSS_BLOCK) || state.is(Blocks.MUD) || state.is(Blocks.SAND)
@@ -294,7 +308,7 @@ public class ScreeFeature extends Feature<Config> {
                                             ChunkGenerator generator, GeneratorContext context, WorldGenLevel level,
                                             ChunkAccess chunk, ChunkPos chunkPos, @Nullable Cell[] chunkCells,
                                             @Nullable CellLookup screeTerrain, boolean[] erodedToRock,
-                                            boolean[] eligibleBiome, boolean oreCompatibleOnly) {
+                                            boolean[] screeTuff, boolean[] eligibleBiome, boolean oreCompatibleOnly) {
         if (context.outcropDecoration == null || !context.outcropDecoration.hasShading()) return;
         final int radius = 4;
         final int stride = 16 + 2 * radius;
@@ -315,7 +329,8 @@ public class ScreeFeature extends Feature<Config> {
                 topY[idx] = surfaceY;
                 BlockState top = chunk.getBlockState(pos.set(wx, surfaceY, wz));
                 int colIdx = lz * 16 + lx;
-                boolean ground = !erodedToRock[colIdx] && isGroundCover(top)
+                boolean ground = !erodedToRock[colIdx]
+                    && (isGroundCover(top) || top.is(Blocks.GRAVEL) || screeTuff[colIdx])
                     && !context.outcropDecoration.isShadingBlock(wx, surfaceY, wz, top, oreCompatibleOnly);
                 isGround[idx] = ground;
                 if (!ground && surfaceY >= seaThreshold && eligibleBiome[colIdx] && !top.isAir()
@@ -343,9 +358,12 @@ public class ScreeFeature extends Feature<Config> {
                 int idx = (lz + radius) * stride + (lx + radius);
                 topY[idx] = surfaceY;
                 BlockState top = level.getBlockState(pos.set(wx, surfaceY, wz));
-                boolean ground = isGroundCover(top)
+                boolean isBaseSurface = isGroundCover(top) || top.is(Blocks.GRAVEL);
+                boolean ground = isBaseSurface
                     && !context.outcropDecoration.isShadingBlock(wx, surfaceY, wz, top, oreCompatibleOnly);
-                if (ground && top.is(FTFBlockTags.ERODIBLE) && screeTerrain != null) {
+                boolean checkScreeTuff = !ground && top.is(Blocks.TUFF)
+                    && !context.outcropDecoration.isShadingBlock(wx, surfaceY, wz, top, oreCompatibleOnly);
+                if ((ground && top.is(FTFBlockTags.ERODIBLE) || checkScreeTuff) && screeTerrain != null) {
                     Cell nCell = screeTerrain.lookup(wx, wz);
                     int scaledY = levels.scale(nCell.height);
                     if (surfaceY <= scaledY && surfaceY >= seaThreshold
@@ -358,7 +376,10 @@ public class ScreeFeature extends Feature<Config> {
                                 : nCell.gradient;
                             BlockState material = resolveMaterial(config, rand, clusterNoise, warpX, warpZ,
                                 nCell, pos.set(wx, surfaceY, wz), top, Blocks.STONE.defaultBlockState(), slope);
-                            if (material != top && material.is(FTFBlockTags.ROCK) && !material.is(Blocks.TUFF)) {
+                            if (checkScreeTuff) {
+                                // Neighbor chunk tuff counts as a scree base when its slope falls in the scree tuff band.
+                                ground = material.is(Blocks.TUFF);
+                            } else if (material != top && material.is(FTFBlockTags.ROCK) && !material.is(Blocks.TUFF)) {
                                 ground = false;
                             }
                         }
@@ -378,10 +399,18 @@ public class ScreeFeature extends Feature<Config> {
             terrain.lookup(wx, wz - 1).height, terrain.lookup(wx, wz + 1).height, terrainScale);
     }
 
-    static void shadeGroundContacts(ChunkAccess chunk, @Nullable Cell[] chunkCells, CellLookup terrain,
-                                    GeologySampler geology, OutcropDecoration outcrop, int terrainScale,
-                                    boolean oreCompatibleOnly, boolean[] isGround, int[] topY, boolean[] rockCandidate,
-                                    int radius) {
+    public static void shadeGroundContacts(ChunkAccess chunk, @Nullable Cell[] chunkCells, CellLookup terrain,
+                                           GeologySampler geology, OutcropDecoration outcrop, int terrainScale,
+                                           boolean oreCompatibleOnly, boolean[] isGround, int[] topY, boolean[] rockCandidate,
+                                           int radius) {
+        shadeGroundContacts(chunk, chunkCells, terrain, geology, outcrop, terrainScale, oreCompatibleOnly,
+            isGround, topY, rockCandidate, radius, null);
+    }
+
+    public static void shadeGroundContacts(ChunkAccess chunk, @Nullable Cell[] chunkCells, CellLookup terrain,
+                                           GeologySampler geology, OutcropDecoration outcrop, int terrainScale,
+                                           boolean oreCompatibleOnly, boolean[] isGround, int[] topY, boolean[] rockCandidate,
+                                           int radius, @Nullable java.util.function.Consumer<BlockPos> onBlockChanged) {
         if (!outcrop.hasShading()) return;
         final int stride = 16 + 2 * radius;
         final int maxNeighbors = (2 * radius + 1) * (2 * radius + 1);
@@ -468,6 +497,9 @@ public class ScreeFeature extends Feature<Config> {
                         bestHoriz, bestGroundY, faceHeight, roundness, oreCompatibleOnly);
                     if (shaded != current) {
                         chunk.setBlockState(pos, shaded, false);
+                        if (onBlockChanged != null) {
+                            onBlockChanged.accept(pos);
+                        }
                     }
                 }
             }

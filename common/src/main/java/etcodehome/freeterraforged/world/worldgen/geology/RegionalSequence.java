@@ -14,68 +14,96 @@ import java.util.Objects;
 
 import static etcodehome.freeterraforged.world.worldgen.geology.RockType.*;
 
-/** Local successions in depositional or structural order, from bottom to top. */
+/** Local successions and stone patterns in depositional or structural order, from bottom to top. */
 public enum RegionalSequence implements StringRepresentable {
-    CARBONATE_SHELF(true, MARL, PALE_SANDSTONE,
+    CARBONATE_SHELF(Pattern.STRATA, true, MARL, PALE_SANDSTONE,
         new Profile(new RockType[]{PALE_SANDSTONE, PALE_SANDSTONE, MARL, MARL,
             CHALK, CHALK, MARL, CHALK},
             8, 12, 7, 6, 16, 14, 3, 4),
         new Profile(new RockType[]{CHALK, CHALK, MARL, PALE_SANDSTONE,
             CHALK, CHALK, MARL, MARL},
             16, 14, 3, 5, 14, 12, 5, 7)),
-    RED_BEDS(true, RED_SILTSTONE, PACKED_MUD,
+    RED_BEDS(Pattern.STRATA, true, RED_SILTSTONE, PACKED_MUD,
         new Profile(new RockType[]{RED_SANDSTONE, RED_SANDSTONE, PACKED_MUD, PACKED_MUD,
             PACKED_MUD, RED_SILTSTONE, RED_SANDSTONE, RED_SANDSTONE},
             15, 16, 6, 8, 12, 2, 3, 5),
         new Profile(new RockType[]{PACKED_MUD, PACKED_MUD, RED_SILTSTONE, RED_SANDSTONE,
             RED_SANDSTONE, RED_SANDSTONE, PACKED_MUD, RED_SILTSTONE},
             9, 14, 2, 14, 12, 9, 5, 6)),
-    DELTA_PLAIN(true, SILTSTONE, PACKED_MUD,
+    DELTA_PLAIN(Pattern.STRATA, true, SILTSTONE, PACKED_MUD,
         new Profile(new RockType[]{SILTSTONE, SILTSTONE, SANDSTONE, SANDSTONE,
             SILTSTONE, SILTSTONE, PACKED_MUD, PACKED_MUD},
             11, 13, 8, 13, 4, 7, 4, 11),
         new Profile(new RockType[]{PACKED_MUD, SILTSTONE, SILTSTONE, SANDSTONE,
             SANDSTONE, SILTSTONE, SILTSTONE, PACKED_MUD},
             3, 13, 14, 6, 8, 11, 13, 3)),
-    MESA(false, MARL, RED_SCORIA,
+    MESA(Pattern.STRATA, false, MARL, RED_SCORIA,
         new Profile(new RockType[]{RED_SILTSTONE, RED_SILTSTONE, ORANGE_CLAYSTONE, MESA_SANDSTONE,
             RED_SILTSTONE, OCHRE_CLAYSTONE, MUDSTONE, ORANGE_CLAYSTONE},
             14, 12, 10, 11, 13, 5, 7, 10),
         new Profile(new RockType[]{ORANGE_CLAYSTONE, ORANGE_CLAYSTONE, RED_SILTSTONE, MARL,
             MESA_SANDSTONE, MESA_SANDSTONE, MUDSTONE, RED_SILTSTONE},
             11, 10, 14, 4, 12, 10, 8, 13)),
-    BANDED_GNEISS(false, FELDSPAR_GNEISS, GNEISS,
+    BANDED_GNEISS(Pattern.STRATA, false, FELDSPAR_GNEISS, GNEISS,
         new Profile(new RockType[]{GRAY_GNEISS, GRAY_GNEISS, GNEISS, GNEISS,
             FELDSPAR_GNEISS, GRAY_GNEISS, GRAY_GNEISS, GRAY_GNEISS},
             16, 12, 2, 5, 3, 14, 10, 12),
         new Profile(new RockType[]{GNEISS, GNEISS, GRAY_GNEISS, GRAY_GNEISS,
             GRAY_GNEISS, GRAY_GNEISS, FELDSPAR_GNEISS, FELDSPAR_GNEISS},
             4, 5, 12, 13, 14, 16, 3, 2)),
-    MIGMATITE(false, MICACEOUS_GNEISS, FELSIC_GNEISS,
+    MIGMATITE(Pattern.STRATA, false, MICACEOUS_GNEISS, FELSIC_GNEISS,
         new Profile(new RockType[]{MIGMATITIC_GNEISS, MIGMATITIC_GNEISS, FELSIC_GNEISS, FELSIC_GNEISS,
             MIGMATITIC_GNEISS, MICACEOUS_GNEISS, MICACEOUS_GNEISS, MIGMATITIC_GNEISS},
             15, 9, 3, 4, 16, 3, 5, 14),
         new Profile(new RockType[]{MIGMATITIC_GNEISS, MIGMATITIC_GNEISS, MICACEOUS_GNEISS, MICACEOUS_GNEISS,
             MIGMATITIC_GNEISS, MIGMATITIC_GNEISS, FELSIC_GNEISS, FELSIC_GNEISS},
             15, 12, 2, 4, 11, 17, 5, 5)),
-    VOLCANIC_ARC(false, TUFF, GRAY_TUFF,
+    VOLCANIC_ARC(Pattern.STRATA, false, TUFF, GRAY_TUFF,
         new Profile(new RockType[]{ANDESITE, ANDESITE, TUFF, GRAY_TUFF,
             GRAY_TUFF, ANDESITE, ANDESITE, GRAY_TUFF},
             12, 14, 8, 2, 4, 10, 13, 9),
         new Profile(new RockType[]{TUFF, GRAY_TUFF, GRAY_TUFF, TUFF,
             ANDESITE, ANDESITE, ANDESITE, GRAY_TUFF},
             9, 3, 5, 2, 14, 15, 16, 9)),
-    BASALT_AND_ASH(false, ALTERED_TUFF, BASALT,
+    BASALT_AND_ASH(Pattern.STRATA, false, ALTERED_TUFF, BASALT,
         new Profile(new RockType[]{TUFF, TUFF, BASALT, ALTERED_TUFF,
             ALTERED_TUFF, ALTERED_TUFF, BASALT, TUFF},
             15, 12, 2, 3, 6, 5, 10, 15),
         new Profile(new RockType[]{ALTERED_TUFF, ALTERED_TUFF, BASALT, TUFF,
             TUFF, TUFF, BASALT, ALTERED_TUFF},
-            7, 5, 10, 13, 16, 13, 3, 5));
+            7, 5, 10, 13, 16, 13, 3, 5)),
+    WHITE_STONE(Pattern.SOLID, false, MARL, PALE_SANDSTONE,
+        new Profile(new RockType[]{CHALK, CHALK, PALE_SANDSTONE, CHALK,
+            GYPSUM, CHALK, PALE_SANDSTONE, CHALK},
+            12, 10, 9, 13, 8, 12, 10, 10),
+        new Profile(new RockType[]{CHALK, GYPSUM, CHALK, PALE_SANDSTONE,
+            CHALK, CHALK, GYPSUM, PALE_SANDSTONE},
+            13, 8, 11, 10, 12, 10, 9, 11)),
+    RED_BROWN_STONE(Pattern.SOLID, false, MUDSTONE, PACKED_MUD,
+        new Profile(new RockType[]{RED_SANDSTONE, RED_SILTSTONE, PACKED_MUD, RED_SANDSTONE,
+            SANDSTONE, RED_SILTSTONE, PACKED_MUD, RED_SANDSTONE},
+            12, 10, 9, 13, 8, 12, 10, 10),
+        new Profile(new RockType[]{RED_SILTSTONE, RED_SANDSTONE, SANDSTONE, PACKED_MUD,
+            RED_SANDSTONE, RED_SILTSTONE, RED_SANDSTONE, PACKED_MUD},
+            11, 13, 8, 10, 12, 10, 9, 11)),
+    GRAY_STONE(Pattern.SOLID, false, DEEPSLATE, TUFF,
+        new Profile(new RockType[]{STONE, ANDESITE, STONE, TUFF,
+            STONE, ANDESITE, TUFF, STONE},
+            12, 10, 11, 9, 13, 10, 9, 10),
+        new Profile(new RockType[]{ANDESITE, STONE, TUFF, STONE,
+            ANDESITE, STONE, STONE, TUFF},
+            11, 12, 9, 11, 10, 12, 10, 9));
+
+    /** Decoration pattern used inside provinces assigned this regional sequence. */
+    public enum Pattern {
+        STRATA,
+        SOLID
+    }
 
     private static final RegionalSequence[] SEDIMENTARY = {CARBONATE_SHELF, RED_BEDS, DELTA_PLAIN};
     private static final RegionalSequence[] CRYSTALLINE = {BANDED_GNEISS, MIGMATITE};
     private static final RegionalSequence[] VOLCANIC = {VOLCANIC_ARC, BASALT_AND_ASH};
+    private static final RegionalSequence[] SOLID_STONE = {WHITE_STONE, RED_BROWN_STONE, GRAY_STONE};
     public static final Codec<RegionalSequence> CODEC = StringRepresentable.fromEnum(RegionalSequence::values);
 
     static {
@@ -86,16 +114,26 @@ public enum RegionalSequence implements StringRepresentable {
         }
     }
 
+    final Pattern pattern;
     final boolean gravelSeams;
     final RockType marker, lens;
     private final Profile primary, alternate;
 
-    RegionalSequence(boolean gravelSeams, RockType marker, RockType lens, Profile primary, Profile alternate) {
+    RegionalSequence(Pattern pattern, boolean gravelSeams, RockType marker, RockType lens, Profile primary, Profile alternate) {
+        this.pattern = pattern;
         this.gravelSeams = gravelSeams;
         this.marker = marker;
         this.lens = lens;
         this.primary = primary;
         this.alternate = alternate;
+    }
+
+    public Pattern pattern() {
+        return this.pattern;
+    }
+
+    public boolean isSolid() {
+        return this.pattern == Pattern.SOLID;
     }
 
     public boolean isBiomeDriven() {
@@ -133,6 +171,10 @@ public enum RegionalSequence implements StringRepresentable {
         if (magmaticActivity > 0.15 && (LayeredGeology.mix(province + 631) & 1) == 0) {
             var volcanic = weighted(VOLCANIC, roll, weights);
             if (volcanic != null) return volcanic;
+        }
+        if (Math.floorMod(LayeredGeology.mix(province + 2903), 3) == 0) {
+            var solid = weighted(SOLID_STONE, roll, weights);
+            if (solid != null) return solid;
         }
         if (basement && (LayeredGeology.mix(province + 2129) & 1) == 0) {
             var crystalline = weighted(CRYSTALLINE, roll, weights);
@@ -181,12 +223,16 @@ public enum RegionalSequence implements StringRepresentable {
             case MIGMATITE -> MIGMATITIC_GNEISS;
             case VOLCANIC_ARC -> ANDESITE;
             case BASALT_AND_ASH -> TUFF;
+            case WHITE_STONE -> CHALK;
+            case RED_BROWN_STONE -> RED_SANDSTONE;
+            case GRAY_STONE -> STONE;
         };
     }
 
     public List<RockType> defaultRocks(Role role) {
-        if (role == Role.SHADING) return List.of();
+        if (role == Role.SHADING || role == Role.HIGHLIGHT) return List.of();
         if (role == Role.PRIMARY) return List.of(this.primaryRock());
+        if (role == Role.CONTRAST && this.isSolid()) return List.of();
         var rocks = new LinkedHashSet<RockType>();
         rocks.addAll(List.of(this.primary.beds));
         rocks.addAll(List.of(this.alternate.beds));

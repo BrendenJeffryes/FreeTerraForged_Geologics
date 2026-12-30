@@ -4,6 +4,7 @@ import etcodehome.freeterraforged.data.worldgen.preset.settings.GeologySettings;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.GeologySettings.Outcrops;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.RegionalPalette;
 import etcodehome.freeterraforged.world.worldgen.cell.filter.ChunkFilterGrid;
+import etcodehome.freeterraforged.world.worldgen.cell.terrain.TerrainType;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -59,16 +60,21 @@ class OutcropDecorationTest {
         var unshaded = new OutcropDecoration(twoPalettes(), 42, Outcrops.NONE, palettes);
         assertNull(unshaded.column(-16, -1, 120, cells, 256));
 
-        // A sheer face gets a few faint fissures where there is no stronger inward corner.
+        // Removing the inward notch leaves a flat sheer cliff: the flat sheer mid-face (y=107)
+        // is NOT painted with synthetic cracks, while the foot right where the sheer wall sits on
+        // the floor (y=101) gets grounded inside-corner AO.
         ChunkFilterGrid.getPaddedCell(cells, -1, 14).height = 100 / 256F;
         ChunkFilterGrid.getPaddedCell(cells, -1, 16).height = 100 / 256F;
-        int subtleShading = 0;
         for (int dz = 0; dz < 64; dz++) {
             var cliff = surface.column(-16, -1 + dz * 16, 120, cells, 256);
-            if (cliff.decorate(107, rock, false) != rock) subtleShading++;
+            assertSame(rock, cliff.decorate(107, rock, false));
         }
-        assertTrue(subtleShading > 0 && subtleShading < 24);
+        var footCliff = surface.column(-16, -1, 120, cells, 256);
+        assertTrue(CreviceShading.isDarker(footCliff.decorate(101, rock, false), rock),
+            "Expected sheer cliff foot at y=lowestY+1 to receive inside-corner AO");
+        ChunkFilterGrid.getPaddedCell(cells, -1, 14).height = 120 / 256F;
         ChunkFilterGrid.getPaddedCell(cells, -1, 15).height = 120 / 256F;
+        ChunkFilterGrid.getPaddedCell(cells, -1, 16).height = 120 / 256F;
         assertSame(rock, surface.column(-16, -1, 120, cells, 256).decorate(107, rock, false));
     }
 
@@ -85,30 +91,293 @@ class OutcropDecorationTest {
     }
 
     @Test
-    void crevicesContinueAcrossExposedStairTreads() {
+    void gentleOneBlockStairTreadsHaveNoSyntheticCracks() {
         var chalk = List.of(ResourceLocation.withDefaultNamespace("calcite"));
         var gray = List.of(ResourceLocation.withDefaultNamespace("andesite"));
         var palette = new RegionalPalette(chalk, chalk, gray);
         var surface = new OutcropDecoration(twoPalettes(), 42, Outcrops.NONE.withCreviceShading(1),
             Map.of(RegionalSequence.CARBONATE_SHELF, palette));
         var rock = Blocks.CALCITE.defaultBlockState();
-        int shaded = 0;
-        int longest = 0;
-        int run = 0;
         for (int x = 0; x < 256; x++) {
-            var cliff = surface.new Column(x, 0, 107, 0, 0, -1, 1);
+            var stair = surface.new Column(x, 0, 107, 0, 0, -1, 1);
             var lip = surface.new Column(x, 0, 107, 0, 0, -1, 0);
-            if (cliff.decorate(107, rock, false) != rock) {
-                shaded++;
-                longest = Math.max(longest, ++run);
-            } else {
-                run = 0;
-            }
-            assertSame(rock, cliff.decorate(106, rock, false));
+            assertSame(rock, stair.decorate(107, rock, false));
+            assertSame(rock, stair.decorate(106, rock, false));
             assertSame(rock, lip.decorate(107, rock, false));
         }
-        assertTrue(shaded > 0 && shaded < 128);
-        assertTrue(longest >= 2);
+    }
+
+    @Test
+    void verticalWeatheringBrightensUpperCliffAndConvexRibsWhileDarkeningRunoffAndWaterline() {
+        var stoneList = List.of(ResourceLocation.withDefaultNamespace("stone"));
+        var shadingList = List.of(
+            ResourceLocation.withDefaultNamespace("tuff"),
+            ResourceLocation.withDefaultNamespace("deepslate"),
+            ResourceLocation.withDefaultNamespace("mud"));
+        var palettes = Map.of(
+            RegionalSequence.GRAY_STONE, new RegionalPalette(stoneList, stoneList, List.of(), shadingList, RegionalPalette.DEFAULT_WEIGHT));
+        GeologySampler grayGeology = new GeologySampler() {
+            @Override
+            public RockSample sample(int x, double y, int z) {
+                return new RockSample(RockType.STONE, 64);
+            }
+
+            @Override
+            public Bedding bedding(int x, double y, int z) {
+                return new Bedding(0, 0, 0, 64, 128, RegionalSequence.GRAY_STONE);
+            }
+        };
+        var aoOnly = new OutcropDecoration(grayGeology, 42, Outcrops.NONE.withCreviceShading(1), palettes, 0.75, 64);
+        var stone = Blocks.STONE.defaultBlockState();
+
+        // 1. Protruding convex rib brightens along its exposed face with AO/curvature (B) on.
+        var ribCells = ChunkFilterGrid.allocateHolderCells();
+        for (int z = -1; z <= 16; z++) {
+            for (int x = -1; x <= 16; x++) {
+                ChunkFilterGrid.getPaddedCell(ribCells, x, z).height = 100 / 256F;
+                ChunkFilterGrid.getPaddedCell(ribCells, x, z).gradient = 2.0F;
+            }
+        }
+        // Center column (5, 5) sticks out horizontally at Y=106 with lower shoulders N/S and drop W.
+        ChunkFilterGrid.getPaddedCell(ribCells, 5, 5).height = 106 / 256F;
+        ChunkFilterGrid.getPaddedCell(ribCells, 6, 5).height = 106 / 256F;
+        ChunkFilterGrid.getPaddedCell(ribCells, 5, 4).height = 102 / 256F;
+        ChunkFilterGrid.getPaddedCell(ribCells, 5, 6).height = 102 / 256F;
+        ChunkFilterGrid.getPaddedCell(ribCells, 6, 4).height = 102 / 256F;
+        ChunkFilterGrid.getPaddedCell(ribCells, 6, 6).height = 102 / 256F;
+        var ribCol = aoOnly.column(5, 5, 106, ribCells, 256);
+        assertNotNull(ribCol);
+        int brightenedRib = 0;
+        for (int y = 101; y <= 106; y++) {
+            var decorated = ribCol.decorate(y, stone, false);
+            if (CreviceShading.isBrighter(decorated, stone)) brightenedRib++;
+        }
+        assertTrue(brightenedRib >= 3, "Expected protruding convex rib to brighten exposed stone, got " + brightenedRib);
+
+        // 2. Aquatic shoreline darkens rock right above waterLevel with B on, and stays independent of pure C.
+        var coastCells = ChunkFilterGrid.allocateHolderCells();
+        for (int z = -1; z <= 16; z++) {
+            for (int x = -1; x <= 16; x++) {
+                var cell = ChunkFilterGrid.getPaddedCell(coastCells, x, z);
+                cell.height = (x <= 4 ? 62F : 84F) / 256F;
+                cell.gradient = 2.0F;
+                if (x <= 4) {
+                    cell.terrain = TerrainType.SHALLOW_OCEAN;
+                }
+            }
+        }
+        var coastCol = aoOnly.column(5, 5, 84, coastCells, 256);
+        assertNotNull(coastCol);
+        assertTrue(CreviceShading.isDarker(coastCol.decorate(65, stone, false), stone),
+            "Expected damp waterline AO right above ocean level");
+
+        // 3. Hydraulic erosion gully concentrates dark AO on carved concave rock.
+        var gullyCells = ChunkFilterGrid.allocateHolderCells();
+        for (int z = -1; z <= 16; z++) {
+            for (int x = -1; x <= 16; x++) {
+                var cell = ChunkFilterGrid.getPaddedCell(gullyCells, x, z);
+                cell.height = 100 / 256F;
+                cell.gradient = 2.0F;
+            }
+        }
+        var erodedCenter = ChunkFilterGrid.getPaddedCell(gullyCells, 5, 5);
+        erodedCenter.heightErosion = -8.0F / 256.0F;
+        ChunkFilterGrid.getPaddedCell(gullyCells, 4, 5).height = 95 / 256F;
+        ChunkFilterGrid.getPaddedCell(gullyCells, 5, 4).height = 104 / 256F;
+        ChunkFilterGrid.getPaddedCell(gullyCells, 5, 6).height = 104 / 256F;
+        var gullyCol = aoOnly.column(5, 5, 100, gullyCells, 256);
+        assertNotNull(gullyCol);
+        assertTrue(CreviceShading.isDarker(gullyCol.decorate(98, stone, false), stone),
+            "Expected eroded concave gully to darken stone with creviceShading enabled");
+    }
+
+    @Test
+    void customClayHighlightsPaintMountainRidgelinesAndBroadConvexFaces() {
+        var stoneList = List.of(ResourceLocation.withDefaultNamespace("stone"));
+        var clayHighlights = List.of(ResourceLocation.withDefaultNamespace("clay"));
+        var palettes = Map.of(RegionalSequence.GRAY_STONE, new RegionalPalette(
+            stoneList, stoneList, List.of(), List.of(), clayHighlights, RegionalPalette.DEFAULT_WEIGHT));
+        GeologySampler grayGeology = new GeologySampler() {
+            @Override
+            public RockSample sample(int x, double y, int z) {
+                return new RockSample(RockType.STONE, 64);
+            }
+
+            @Override
+            public Bedding bedding(int x, double y, int z) {
+                return new Bedding(0, 0, 0, 64, 160, RegionalSequence.GRAY_STONE);
+            }
+        };
+        var stone = Blocks.STONE.defaultBlockState();
+        var clay = Blocks.CLAY.defaultBlockState();
+
+        // 1. Symmetrical N-S mountain ridgeline (west == east, so local slope is 0 at the crest).
+        var ridgeCells = ChunkFilterGrid.allocateHolderCells();
+        for (int z = -1; z <= 16; z++) {
+            for (int x = -1; x <= 16; x++) {
+                double dx = Math.abs(x - 8.0);
+                double h = 140.0 - 0.9 * dx;
+                var cell = ChunkFilterGrid.getPaddedCell(ridgeCells, x, z);
+                cell.height = (float) (h / 256.0);
+                cell.gradient = 2.0F;
+            }
+        }
+        var ridgeOutcrop = new OutcropDecoration(grayGeology, 42, Outcrops.NONE.withCreviceShading(0.6F), palettes, 0.75, 64,
+            (wx, wz) -> {
+                var c = new etcodehome.freeterraforged.world.worldgen.cell.Cell();
+                c.height = (float) ((140.0 - 0.9 * Math.abs(wx - 8.0)) / 256.0);
+                c.gradient = 2.0F;
+                return c;
+            });
+        int ridgeClay = 0;
+        for (int z = 2; z <= 13; z++) {
+            var col = ridgeOutcrop.column(8, z, 140, ridgeCells, 256);
+            assertNotNull(col);
+            if (col.decorate(140, stone, false).is(Blocks.CLAY)) ridgeClay++;
+        }
+        assertTrue(ridgeClay >= 10, "Expected mountain ridgeline to highlight with clay, got " + ridgeClay + "/12");
+
+        // 2. Broad convex bulging mountain face (radius ~14, gentle 1-block curvature, clear 6-block curvature).
+        var convexLookup = (etcodehome.freeterraforged.world.worldgen.cell.CellLookup) (wx, wz) -> {
+            double dz = wz - 8.0;
+            // West-facing flank sloping up toward +X, bulging outward along Z around z=8.
+            double h = 120.0 + 1.1 * (wx - 8.0) - 0.14 * dz * dz;
+            var c = new etcodehome.freeterraforged.world.worldgen.cell.Cell();
+            c.height = (float) (h / 256.0);
+            c.gradient = 2.0F;
+            return c;
+        };
+        var convexCells = ChunkFilterGrid.allocateHolderCells();
+        for (int z = -1; z <= 16; z++) {
+            for (int x = -1; x <= 16; x++) {
+                var src = convexLookup.lookup(x, z);
+                var dst = ChunkFilterGrid.getPaddedCell(convexCells, x, z);
+                dst.height = src.height;
+                dst.gradient = src.gradient;
+            }
+        }
+        var convexOutcrop = new OutcropDecoration(grayGeology, 42, Outcrops.NONE.withCreviceShading(0.75F),
+            palettes, 0.75, 64, convexLookup);
+        var faceCol = convexOutcrop.column(8, 8, 120, convexCells, 256);
+        assertNotNull(faceCol);
+        assertSame(clay, faceCol.decorate(120, stone, false),
+            "Expected broad convex mountain face to highlight with clay");
+
+        // 3. Flat planar ramp stays unhighlighted stone.
+        var rampLookup = (etcodehome.freeterraforged.world.worldgen.cell.CellLookup) (wx, wz) -> {
+            var c = new etcodehome.freeterraforged.world.worldgen.cell.Cell();
+            c.height = (float) ((120.0 + 1.1 * (wx - 8.0)) / 256.0);
+            c.gradient = 2.0F;
+            return c;
+        };
+        var rampCells = ChunkFilterGrid.allocateHolderCells();
+        for (int z = -1; z <= 16; z++) {
+            for (int x = -1; x <= 16; x++) {
+                var src = rampLookup.lookup(x, z);
+                var dst = ChunkFilterGrid.getPaddedCell(rampCells, x, z);
+                dst.height = src.height;
+                dst.gradient = src.gradient;
+            }
+        }
+        var rampOutcrop = new OutcropDecoration(grayGeology, 42, Outcrops.NONE.withCreviceShading(1.0F),
+            palettes, 0.75, 64, rampLookup);
+        assertSame(stone, rampOutcrop.column(8, 8, 120, rampCells, 256).decorate(120, stone, false));
+    }
+
+    @Test
+    void ditheringFeathersEdgeTransitionsAndBlendsAdjacentGradientStops() {
+        // 1. Edge feathering produces 0% below lo, ~50% at midpoint, and 100% above hi.
+        int below = 0, mid = 0, above = 0;
+        for (int z = 0; z < 8; z++) {
+            for (int y = 0; y < 8; y++) {
+                for (int x = 0; x < 8; x++) {
+                    double d = OutcropDecoration.voxelDither(12345L, x, y, z);
+                    assertTrue(d >= 0.0 && d < 1.0);
+                    if (OutcropDecoration.ditherPasses(0.19, 0.30, 0.10, 0.28, d)) below++;
+                    if (OutcropDecoration.ditherPasses(0.39, 0.30, 0.10, 0.28, d)) mid++;
+                    if (OutcropDecoration.ditherPasses(0.60, 0.30, 0.10, 0.28, d)) above++;
+                }
+            }
+        }
+        assertEquals(0, below);
+        assertTrue(mid > 160 && mid < 360, "Expected ~50% dithered mix at midpoint, got " + mid + "/512");
+        assertEquals(512, above);
+
+        // 2. Inter-stop dithering blends adjacent stops for both shading and highlight gradients.
+        var palette = new RegionalPalette(
+            List.of(ResourceLocation.withDefaultNamespace("stone")),
+            List.of(ResourceLocation.withDefaultNamespace("stone")),
+            List.of(),
+            List.of(ResourceLocation.withDefaultNamespace("tuff"), ResourceLocation.withDefaultNamespace("deepslate")),
+            List.of(ResourceLocation.withDefaultNamespace("clay"), ResourceLocation.withDefaultNamespace("diorite")),
+            RegionalPalette.DEFAULT_WEIGHT);
+        var shading = new CreviceShading(Map.of(RegionalSequence.GRAY_STONE, palette));
+        var stone = Blocks.STONE.defaultBlockState();
+        assertSame(Blocks.TUFF.defaultBlockState(), shading.shade(stone, RegionalSequence.GRAY_STONE, 0.58, false, 0.8));
+        assertSame(Blocks.DEEPSLATE.defaultBlockState(), shading.shade(stone, RegionalSequence.GRAY_STONE, 0.58, false, 0.2));
+        assertSame(Blocks.CLAY.defaultBlockState(), shading.brighten(stone, RegionalSequence.GRAY_STONE, 0.55, false, 0.8));
+        assertSame(Blocks.DIORITE.defaultBlockState(), shading.brighten(stone, RegionalSequence.GRAY_STONE, 0.55, false, 0.2));
+    }
+
+    @Test
+    void brighteningStaysHueHarmoniousAndRespectsOreCompatibleOnly() {
+        var shading = new CreviceShading(GeologySettings.DEFAULT_REGIONAL_PALETTES);
+
+        // Neutral grey stone brightens smoothly through andesite -> diorite without turning warm/yellow.
+        var mildGray = shading.brighten(Blocks.STONE.defaultBlockState(), RegionalSequence.GRAY_STONE, 0.25, false);
+        var strongGray = shading.brighten(Blocks.STONE.defaultBlockState(), RegionalSequence.GRAY_STONE, 0.95, false);
+        assertSame(Blocks.ANDESITE.defaultBlockState(), mildGray);
+        assertSame(Blocks.DIORITE.defaultBlockState(), strongGray);
+        assertSame(Blocks.CALCITE.defaultBlockState(),
+            shading.brighten(Blocks.DIORITE.defaultBlockState(), RegionalSequence.WHITE_STONE, 0.6, false));
+
+        // Warm red-brown stone brightens to warm pale tones (white_terracotta), never grey/blue clashing blocks.
+        var warmBright = shading.brighten(Blocks.GRANITE.defaultBlockState(), RegionalSequence.RED_BROWN_STONE, 0.85, false);
+        assertSame(Blocks.WHITE_TERRACOTTA.defaultBlockState(), warmBright);
+
+        // Ore-compatible mode restricts brightening strictly to STONE_ORE_REPLACEABLES.
+        var blocks = BuiltInRegistries.BLOCK;
+        var previous = new HashMap<TagKey<Block>, List<Holder<Block>>>();
+        blocks.getTags().forEach(tag -> previous.put(tag.getFirst(), tag.getSecond().stream().toList()));
+        var tags = new HashMap<>(previous);
+        tags.put(BlockTags.STONE_ORE_REPLACEABLES, List.of(Blocks.DIORITE, Blocks.ANDESITE, Blocks.STONE, Blocks.GRANITE, Blocks.TUFF, Blocks.DEEPSLATE)
+            .stream().map(blocks::wrapAsHolder).toList());
+        blocks.bindTags(tags);
+        try {
+            var oreBright = shading.brighten(Blocks.STONE.defaultBlockState(), RegionalSequence.GRAY_STONE, 0.95, true);
+            assertTrue(oreBright.is(BlockTags.STONE_ORE_REPLACEABLES));
+            // Diorite cannot brighten to calcite when ore-compatible-only is enabled.
+            assertSame(Blocks.DIORITE.defaultBlockState(),
+                shading.brighten(Blocks.DIORITE.defaultBlockState(), RegionalSequence.WHITE_STONE, 1.0, true));
+        } finally {
+            blocks.bindTags(previous);
+        }
+
+        // Custom palette highlights override auto-highlights and order blocks darker-to-brighter.
+        var customHighlights = List.of(
+            ResourceLocation.withDefaultNamespace("calcite"),
+            ResourceLocation.withDefaultNamespace("andesite"),
+            ResourceLocation.withDefaultNamespace("diorite"));
+        var customPalette = new RegionalPalette(
+            List.of(ResourceLocation.withDefaultNamespace("stone")),
+            List.of(ResourceLocation.withDefaultNamespace("stone")),
+            List.of(),
+            List.of(),
+            customHighlights,
+            RegionalPalette.DEFAULT_WEIGHT);
+        var customShading = new CreviceShading(Map.of(RegionalSequence.GRAY_STONE, customPalette));
+        var stone = Blocks.STONE.defaultBlockState();
+        assertSame(Blocks.ANDESITE.defaultBlockState(),
+            customShading.brighten(stone, RegionalSequence.GRAY_STONE, 0.2, false));
+        assertSame(Blocks.DIORITE.defaultBlockState(),
+            customShading.brighten(stone, RegionalSequence.GRAY_STONE, 0.55, false));
+        assertSame(Blocks.CALCITE.defaultBlockState(),
+            customShading.brighten(stone, RegionalSequence.GRAY_STONE, 1.0, false));
+        // Blocks not brighter than the current rock are skipped; already-brightest rock stays unchanged.
+        assertSame(Blocks.CALCITE.defaultBlockState(),
+            customShading.brighten(Blocks.DIORITE.defaultBlockState(), RegionalSequence.GRAY_STONE, 0.2, false));
+        assertSame(Blocks.SMOOTH_QUARTZ.defaultBlockState(),
+            customShading.brighten(Blocks.SMOOTH_QUARTZ.defaultBlockState(), RegionalSequence.GRAY_STONE, 1.0, false));
     }
 
     @Test
@@ -268,23 +537,16 @@ class OutcropDecorationTest {
     }
 
     @Test
-    void matchingBedsStopAcrossFaultsAndTrackTheSameBedOnEachSide() {
-        var settings = GeologySettings.DISABLED.withFaultThrow(24);
+    void matchingBedsTrackTheSameBedContinuouslyWithoutFaultJumps() {
+        var settings = GeologySettings.DISABLED;
         var geology = StructuredGeology.create(42, 256, 64, 0.1F, 1, settings);
-        int faults = 0;
         for (int x = -512; x < 512; x++) {
             var bed = geology.bedding(x, 110, 37);
-            var neighbor = geology.bedding(x + 1, 110, 37);
             var matched = geology.matchingBedding(x + 1, 37, bed);
-            if (neighbor.domain() != bed.domain()) {
-                assertNull(matched);
-                faults++;
-            } else {
-                assertEquals(bed.band(), matched.band());
-                assertEquals(bed.index(), matched.index());
-                assertTrue(Math.abs(bed.lowerY() - matched.lowerY()) < 3);
-            }
+            assertNotNull(matched);
+            assertEquals(bed.band(), matched.band());
+            assertEquals(bed.index(), matched.index());
+            assertTrue(Math.abs(bed.lowerY() - matched.lowerY()) < 3);
         }
-        assertTrue(faults > 0);
     }
 }

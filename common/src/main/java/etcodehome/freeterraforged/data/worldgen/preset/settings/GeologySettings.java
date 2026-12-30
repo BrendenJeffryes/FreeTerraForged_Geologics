@@ -13,63 +13,80 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** Controls decorative rock structure. Fault throw is in world blocks. */
-public record GeologySettings(float faultThrow, boolean unconformities, Layers layers,
+/** Controls decorative rock structure. */
+public record GeologySettings(boolean unconformities, Layers layers,
                               Decoration decoration, Map<RegionalSequence, RegionalPalette> regionalPalettes) {
-    public static final Map<RegionalSequence, RegionalPalette> DEFAULT_REGIONAL_PALETTES = Map.of(
-        RegionalSequence.CARBONATE_SHELF, new RegionalPalette(
+    public static final Map<RegionalSequence, RegionalPalette> DEFAULT_REGIONAL_PALETTES = Map.ofEntries(
+        Map.entry(RegionalSequence.CARBONATE_SHELF, new RegionalPalette(
             List.of(),
             blocks("diorite", "stone"),
             List.of(),
             blocks("andesite", "cobblestone", "diorite"),
-            RegionalPalette.DEFAULT_WEIGHT),
-        RegionalSequence.DELTA_PLAIN, new RegionalPalette(
+            RegionalPalette.DEFAULT_WEIGHT)),
+        Map.entry(RegionalSequence.DELTA_PLAIN, new RegionalPalette(
             blocks("stone"),
             blocks("andesite", "tuff"),
             blocks("dripstone_block", "packed_mud", "granite"),
             blocks("cobblestone", "tuff", "deepslate", "mud"),
-            RegionalPalette.DEFAULT_WEIGHT),
-        RegionalSequence.BANDED_GNEISS, new RegionalPalette(
+            RegionalPalette.DEFAULT_WEIGHT)),
+        Map.entry(RegionalSequence.BANDED_GNEISS, new RegionalPalette(
             blocks("granite"),
             blocks("deepslate", "dripstone_block"),
             blocks("tuff", "packed_mud"),
             blocks("coarse_dirt", "brown_terracotta"),
-            RegionalPalette.DEFAULT_WEIGHT),
-        RegionalSequence.RED_BEDS, new RegionalPalette(
+            RegionalPalette.DEFAULT_WEIGHT)),
+        Map.entry(RegionalSequence.RED_BEDS, new RegionalPalette(
             List.of(),
             List.of(),
             blocks("terracotta", "deepslate", "red_terracotta"),
             blocks("coarse_dirt", "brown_terracotta"),
-            RegionalPalette.DEFAULT_WEIGHT),
-        RegionalSequence.MIGMATITE, new RegionalPalette(
+            RegionalPalette.DEFAULT_WEIGHT)),
+        Map.entry(RegionalSequence.MIGMATITE, new RegionalPalette(
             blocks("diorite", "calcite"),
             blocks("blackstone", "basalt"),
             blocks("andesite"),
             blocks("deepslate", "mud", "blackstone"),
-            RegionalPalette.DEFAULT_WEIGHT),
-        RegionalSequence.BASALT_AND_ASH, new RegionalPalette(
+            RegionalPalette.DEFAULT_WEIGHT)),
+        Map.entry(RegionalSequence.BASALT_AND_ASH, new RegionalPalette(
             blocks("tuff", "stone"),
             blocks("basalt", "deepslate"),
             blocks("andesite"),
             blocks("blackstone", "deepslate", "mud"),
-            RegionalPalette.DEFAULT_WEIGHT),
-        RegionalSequence.VOLCANIC_ARC, new RegionalPalette(
+            RegionalPalette.DEFAULT_WEIGHT)),
+        Map.entry(RegionalSequence.VOLCANIC_ARC, new RegionalPalette(
             List.of(),
             List.of(),
             blocks("tuff", "granite"),
             blocks("cobblestone", "tuff", "deepslate", "mud"),
-            RegionalPalette.DEFAULT_WEIGHT)
+            RegionalPalette.DEFAULT_WEIGHT)),
+        Map.entry(RegionalSequence.WHITE_STONE, new RegionalPalette(
+            List.of(),
+            List.of(),
+            List.of(),
+            blocks("andesite", "cobblestone", "tuff"),
+            RegionalPalette.DEFAULT_WEIGHT)),
+        Map.entry(RegionalSequence.RED_BROWN_STONE, new RegionalPalette(
+            blocks("granite", "terracotta"),
+            blocks("packed_mud", "dripstone_block"),
+            List.of(),
+            blocks("coarse_dirt", "brown_terracotta"),
+            RegionalPalette.DEFAULT_WEIGHT)),
+        Map.entry(RegionalSequence.GRAY_STONE, new RegionalPalette(
+            blocks("stone", "andesite"),
+            blocks("tuff", "cobblestone"),
+            List.of(),
+            blocks("cobblestone", "tuff", "deepslate", "mud"),
+            RegionalPalette.DEFAULT_WEIGHT))
     );
-    public static final GeologySettings DEFAULT = new GeologySettings(70.910576F, true, Layers.DEFAULT,
+    public static final GeologySettings DEFAULT = new GeologySettings(true, Layers.DEFAULT,
         Decoration.DEFAULT, DEFAULT_REGIONAL_PALETTES);
-    public static final GeologySettings DISABLED = new GeologySettings(0, false, Layers.DEFAULT,
+    public static final GeologySettings DISABLED = new GeologySettings(false, Layers.DEFAULT,
         Decoration.NONE, Map.of());
     private static final String SEDIMENTARY_PALETTE_REQUIRED = "At least one sedimentary palette must have a positive weight";
     static final Codec<Map<RegionalSequence, RegionalPalette>> REGIONAL_PALETTES_CODEC =
         Codec.unboundedMap(Codec.STRING, RegionalPalette.CODEC)
             .flatXmap(GeologySettings::decodePalettes, GeologySettings::encodePalettes);
     public static final Codec<GeologySettings> CODEC = RecordCodecBuilder.create(i -> i.group(
-        Codec.floatRange(0, 96).optionalFieldOf("faultThrow", DEFAULT.faultThrow).forGetter(GeologySettings::faultThrow),
         Codec.BOOL.optionalFieldOf("unconformities", DEFAULT.unconformities).forGetter(GeologySettings::unconformities),
         Layers.CODEC.optionalFieldOf("layers", Layers.DEFAULT).forGetter(GeologySettings::layers),
         Decoration.CODEC.optionalFieldOf("decoration", Decoration.DEFAULT).forGetter(GeologySettings::decoration),
@@ -86,9 +103,6 @@ public record GeologySettings(float faultThrow, boolean unconformities, Layers l
     }
 
     public GeologySettings {
-        if (!Float.isFinite(faultThrow) || faultThrow < 0 || faultThrow > 96) {
-            throw new IllegalArgumentException("Invalid fault throw: " + faultThrow);
-        }
         Objects.requireNonNull(layers, "layers");
         Objects.requireNonNull(decoration, "decoration");
         regionalPalettes = Map.copyOf(regionalPalettes);
@@ -120,16 +134,16 @@ public record GeologySettings(float faultThrow, boolean unconformities, Layers l
         return DataResult.success(encoded);
     }
 
-    public GeologySettings(float faultThrow, boolean unconformities) {
-        this(faultThrow, unconformities, Layers.DEFAULT);
+    public GeologySettings(boolean unconformities) {
+        this(unconformities, Layers.DEFAULT);
     }
 
-    public GeologySettings(float faultThrow, boolean unconformities, Layers layers) {
-        this(faultThrow, unconformities, layers, Decoration.DEFAULT);
+    public GeologySettings(boolean unconformities, Layers layers) {
+        this(unconformities, layers, Decoration.DEFAULT);
     }
 
-    public GeologySettings(float faultThrow, boolean unconformities, Layers layers, Decoration decoration) {
-        this(faultThrow, unconformities, layers, decoration, Map.of());
+    public GeologySettings(boolean unconformities, Layers layers, Decoration decoration) {
+        this(unconformities, layers, decoration, Map.of());
     }
 
     public GeologySettings withRegionalPalette(RegionalSequence sequence, RegionalPalette palette) {
@@ -140,23 +154,19 @@ public record GeologySettings(float faultThrow, boolean unconformities, Layers l
         } else {
             palettes.put(sequence, palette);
         }
-        return new GeologySettings(this.faultThrow, this.unconformities, this.layers, this.decoration, palettes);
-    }
-
-    public GeologySettings withFaultThrow(float value) {
-        return new GeologySettings(value, unconformities, layers, decoration, this.regionalPalettes);
+        return new GeologySettings(this.unconformities, this.layers, this.decoration, palettes);
     }
 
     public GeologySettings withUnconformities(boolean value) {
-        return new GeologySettings(faultThrow, value, layers, decoration, this.regionalPalettes);
+        return new GeologySettings(value, layers, decoration, this.regionalPalettes);
     }
 
     public GeologySettings withLayers(Layers value) {
-        return new GeologySettings(faultThrow, unconformities, value, decoration, this.regionalPalettes);
+        return new GeologySettings(unconformities, value, decoration, this.regionalPalettes);
     }
 
     public GeologySettings withDecoration(Decoration value) {
-        return new GeologySettings(faultThrow, unconformities, layers, value, this.regionalPalettes);
+        return new GeologySettings(unconformities, layers, value, this.regionalPalettes);
     }
 
     /** Zero disables each enhancement. */

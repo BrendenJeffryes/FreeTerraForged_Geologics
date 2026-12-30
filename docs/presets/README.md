@@ -4,7 +4,7 @@ In **Create New World**, select **FreeTerraForged** on the **World** tab and
 open **Strata Settings**. **Done** applies changes to the world being created.
 You can also reach **Strata Settings** through **Customize** to edit a saved
 preset. Enable **Strata Decorator** and **Structured Rock Layers**. The live cross-section shows beds, seams, and
-faults for the current preset and seed. Change the slice, width, or elevation
+unconformities for the current preset and seed. Change the slice, width, or elevation
 and hover over a block to identify its material. Structured geology selects a
 rock sequence for each province. The beds follow the local sequence as they
 fold, and individual beds can interleave where neighboring provinces meet.
@@ -21,15 +21,20 @@ at the default **Bed Thickness** setting. The slider scales the whole group.
 | Migmatite | Muted mauve gneiss with rose and granite-pink bands |
 | Volcanic arc | Ash gray andesite and tuff |
 | Basalt and ash | Olive-gray altered ash with dark basalt flows |
+| White stone | Solid textured pale rock in calcite, diorite, and smooth quartz |
+| Red-brown stone | Solid textured earthy rock in granite, terracotta, packed mud, and dripstone |
+| Gray stone | Solid textured gray rock in stone, andesite, tuff, and cobblestone |
 
 Regional sandstone and quartzite beds use dripstone, diorite, granite, and
 calcite as visual proxies. The coastal palette and the badlands Mesa sequence
-place sandstone and terracotta blocks.
+place sandstone and terracotta blocks. Solid stone provinces use organic 3D
+texturing instead of horizontal strata layers and interleave cleanly across
+boundaries with neighboring strata sequences.
 
 ### Editing regional palettes
 
-Open **World → Strata Settings → Regional Palettes** and select one of the eight
-sequences. Edit the block IDs directly or use **Add** to search registered
+Open **World → Strata Settings → Regional Palettes** and select one of the
+regional sequences. Edit the block IDs directly or use **Add** to search registered
 blocks. List IDs in the order you want them layered. Primary blocks replace the dominant beds, secondary blocks replace other beds and lenses,
 contrast blocks go into seams, and shading blocks override crevice and base-contact
 shading for that sequence (forming a light-to-dark gradient when multiple blocks are listed).
@@ -76,7 +81,7 @@ use the full palette and trace formations through the deep rock. Full-palette
 blocks can change where vanilla ores find suitable host rock.
 
 The corresponding JSON fields are `miscellaneous.strataDecorator` and
-`miscellaneous.structuredStrata`. Tilt and folding, fault throw, the
+`miscellaneous.structuredStrata`. Tilt and folding, the
 unconformities toggle, and bed, seam, and lens dimensions control the
 appearance of the rock. Around stratovolcanoes, surrounding sedimentary strata
 progressively interleave with volcanic ash and lava beds. **Next
@@ -93,7 +98,7 @@ individual control to zero to disable it.
 | Terrain Palette Strength | `terrainPalettes` (0–1) | Adds patches of sandstone near sea level on coasts and ash-colored rock on volcanic terrain. |
 
 In full-palette mode (**Ore Compatible Stone Only** off), badlands biomes replace
-vanilla's flat terracotta bands with the folded and faulted **Mesa** strata
+vanilla's flat terracotta bands with the folded **Mesa** strata
 pattern while keeping red sand, coarse dirt, and grass cover. At badlands
 borders, Mesa beds interleave smoothly into the neighboring regional sequence.
 
@@ -102,18 +107,21 @@ preset field is under `miscellaneous.geology.decoration.outcrops`.
 
 | Setting | Preset field | Effect |
 | --- | --- | --- |
-| Crevice Shading | `creviceShading` | Shades inward bends, shallow fissures, and the base of exposed stone where it contacts ground or grass (more prominently on rounded terrain). Higher values shade more of the face and can use deeper tones (defaults to `0`, off). |
+| Crevice & AO Shading | `creviceShading` | Omnidirectional crevice, AO, and curvature shading: darkens actual geometric crevices, ground/waterline bases, and concave gullies while brightening protruding convex ribs and upper cliff lips (defaults to `0`, off). |
 
 Biome cover, including grass, snow, and sand, keeps priority. Outcrop shading
-uses the generated height field to select block materials.
+uses the generated height field and erosion data to select block materials.
 
-Crevice shading follows exposed cliff faces, the treads of steep, stepped slopes,
-and the base of exposed stone where it meets ground or grass, accentuating rounded
-hills and outcrops. By default, a palette whose darkest rock is tuff can get
+Outcrop shading follows exposed cliff faces, actual inward crevices, concave
+erosion gullies, shorelines, and the base of exposed stone where it meets ground
+or grass, while lifting protruding convex ribs and dry upper cliff lips into
+lighter hue-matched stones. By default, a palette whose darkest rock is tuff can get
 deepslate or basalt streaks, and a palette that reaches blackstone gets blocks of
-coal. You can also choose custom **Shading blocks** per sequence in **Regional Palettes**;
-when multiple blocks are selected, they are ordered from lighter to darker into a
-gradient toward the deepest shaded areas. The decorator compares the
+coal. You can also choose custom **Shading blocks** and **Highlight blocks** per
+sequence in **Regional Palettes**; multiple shading blocks are ordered from
+lighter to darker into a shadow gradient, and multiple highlight blocks are
+ordered from darker to brighter into a highlight gradient (when left empty,
+automatic hue-matched tones are used). The decorator compares the
 primary, secondary, and contrast materials using vanilla texture colors for
 geology materials and map colors for other blocks. **Ore Compatible Stone Only**
 limits accents to ore hosts. If no eligible accent is darker than both the

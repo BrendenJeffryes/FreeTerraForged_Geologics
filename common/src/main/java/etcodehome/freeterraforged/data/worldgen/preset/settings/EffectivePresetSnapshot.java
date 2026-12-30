@@ -316,7 +316,6 @@ public final class EffectivePresetSnapshot {
 		result.addProperty("geologicalTilt", settings.geologicalTilt);
 		result.addProperty("geologicalFolding", settings.geologicalFolding);
 		JsonObject geology = new JsonObject();
-		geology.addProperty("faultThrow", settings.geology.faultThrow());
 		geology.addProperty("unconformities", settings.geology.unconformities());
 		var layerSettings = settings.geology.layers();
 		JsonObject layers = new JsonObject();

@@ -17,14 +17,17 @@ class LayeredGeologyTest {
     void regionalSequencesHaveRecognizableHosts() {
         var clean = Layers.DEFAULT.withContrastFrequency(0).withGravelThickness(0).withLensThickness(0);
         var basement = new LayeredGeology(42, 512, 64, 0, 0, clean, 0, LayeredGeology.Stratigraphy.BASEMENT);
-        Map<RegionalSequence, Set<RockType>> markers = Map.of(
-            RegionalSequence.CARBONATE_SHELF, Set.of(RockType.PALE_SANDSTONE, RockType.MARL, RockType.CHALK),
-            RegionalSequence.RED_BEDS, Set.of(RockType.RED_SANDSTONE, RockType.PACKED_MUD, RockType.RED_SILTSTONE),
-            RegionalSequence.DELTA_PLAIN, Set.of(RockType.SILTSTONE, RockType.SANDSTONE, RockType.PACKED_MUD),
-            RegionalSequence.BANDED_GNEISS, Set.of(RockType.GRAY_GNEISS, RockType.GNEISS, RockType.FELDSPAR_GNEISS),
-            RegionalSequence.MIGMATITE, Set.of(RockType.MIGMATITIC_GNEISS, RockType.MICACEOUS_GNEISS, RockType.FELSIC_GNEISS),
-            RegionalSequence.VOLCANIC_ARC, Set.of(RockType.ANDESITE, RockType.TUFF, RockType.GRAY_TUFF),
-            RegionalSequence.BASALT_AND_ASH, Set.of(RockType.TUFF, RockType.BASALT, RockType.ALTERED_TUFF));
+        Map<RegionalSequence, Set<RockType>> markers = Map.ofEntries(
+            Map.entry(RegionalSequence.CARBONATE_SHELF, Set.of(RockType.PALE_SANDSTONE, RockType.MARL, RockType.CHALK)),
+            Map.entry(RegionalSequence.RED_BEDS, Set.of(RockType.RED_SANDSTONE, RockType.PACKED_MUD, RockType.RED_SILTSTONE)),
+            Map.entry(RegionalSequence.DELTA_PLAIN, Set.of(RockType.SILTSTONE, RockType.SANDSTONE, RockType.PACKED_MUD)),
+            Map.entry(RegionalSequence.BANDED_GNEISS, Set.of(RockType.GRAY_GNEISS, RockType.GNEISS, RockType.FELDSPAR_GNEISS)),
+            Map.entry(RegionalSequence.MIGMATITE, Set.of(RockType.MIGMATITIC_GNEISS, RockType.MICACEOUS_GNEISS, RockType.FELSIC_GNEISS)),
+            Map.entry(RegionalSequence.VOLCANIC_ARC, Set.of(RockType.ANDESITE, RockType.TUFF, RockType.GRAY_TUFF)),
+            Map.entry(RegionalSequence.BASALT_AND_ASH, Set.of(RockType.TUFF, RockType.BASALT, RockType.ALTERED_TUFF)),
+            Map.entry(RegionalSequence.WHITE_STONE, Set.of(RockType.CHALK, RockType.PALE_SANDSTONE, RockType.GYPSUM)),
+            Map.entry(RegionalSequence.RED_BROWN_STONE, Set.of(RockType.RED_SANDSTONE, RockType.RED_SILTSTONE, RockType.PACKED_MUD, RockType.SANDSTONE)),
+            Map.entry(RegionalSequence.GRAY_STONE, Set.of(RockType.STONE, RockType.ANDESITE, RockType.TUFF)));
         Set<RegionalSequence> found = EnumSet.noneOf(RegionalSequence.class);
         for (int z = -4096; z <= 4096; z += 256) {
             for (int x = -4096; x <= 4096; x += 256) {
@@ -111,6 +114,89 @@ class LayeredGeologyTest {
             if (interleaved) interleavedBands++;
         }
         assertTrue(interleavedBands >= 6, "Multiple beds must extend independently into the neighboring province");
+    }
+
+    @Test
+    void solidStoneProvincesAreTexturedIn3DAndBlendWithStrata() {
+        var clean = Layers.DEFAULT.withContrastFrequency(0).withGravelThickness(0).withLensThickness(0);
+        var basement = new LayeredGeology(42, 512, 64, 0.1F, 0.8F, clean, 0, LayeredGeology.Stratigraphy.BASEMENT);
+        for (RegionalSequence solid : new RegionalSequence[]{
+                RegionalSequence.WHITE_STONE, RegionalSequence.RED_BROWN_STONE, RegionalSequence.GRAY_STONE}) {
+            assertSame(RegionalSequence.Pattern.SOLID, solid.pattern());
+            assertTrue(solid.isSolid());
+            var preview = LayeredGeology.preview(42, 512, 64, 0.1F, 0.8F,
+                etcodehome.freeterraforged.data.worldgen.preset.settings.GeologySettings.DISABLED, solid);
+            Set<RockType> observed = EnumSet.noneOf(RockType.class);
+            int horizontalChanges = 0, verticalChanges = 0, samples = 0;
+            for (int y = 0; y < 96; y++) {
+                RockType prevX = preview.sample(-1, y, 0).type();
+                for (int x = 0; x < 96; x++) {
+                    RockType cur = preview.sample(x, y, 0).type();
+                    observed.add(cur);
+                    if (cur != prevX) horizontalChanges++;
+                    if (y > 0 && cur != preview.sample(x, y - 1, 0).type()) verticalChanges++;
+                    prevX = cur;
+                    samples++;
+                }
+            }
+            assertTrue(observed.size() >= 3, solid + " should texture with multiple similarly colored rocks: " + observed);
+            // Organic 3D mottling changes in both X and Y (unlike horizontal strata), without single-block static.
+            assertTrue(horizontalChanges > samples * 0.04 && horizontalChanges < samples * 0.35,
+                solid + " horizontal change rate out of range: " + horizontalChanges + "/" + samples);
+            assertTrue(verticalChanges > samples * 0.04 && verticalChanges < samples * 0.35,
+                solid + " vertical change rate out of range: " + verticalChanges + "/" + samples);
+        }
+
+        // Locate a border between a solid stone province and a strata province and verify bed interleaving.
+        int foundTransitions = 0;
+        for (int z = -2048; z <= 2048 && foundTransitions < 3; z += 128) {
+            for (int x = -2048; x <= 2048 && foundTransitions < 3; x += 32) {
+                RegionalSequence left = basement.bedding(x - 96, 64, z).sequence();
+                RegionalSequence right = basement.bedding(x + 96, 64, z).sequence();
+                if (left.isSolid() == right.isSolid()) continue;
+                int solidBeds = 0, strataBeds = 0;
+                for (int y = 0; y < 256; y += 4) {
+                    RegionalSequence seq = basement.bedding(x, y, z).sequence();
+                    if (seq.isSolid()) solidBeds++;
+                    else strataBeds++;
+                }
+                if (solidBeds >= 6 && strataBeds >= 6) {
+                    foundTransitions++;
+                }
+            }
+        }
+        assertTrue(foundTransitions >= 2, "Solid stone provinces should interleave beds smoothly across strata borders");
+    }
+
+    @Test
+    void provinceTransitionsTaperIndividualBedsToCenteredWedges() {
+        var clean = Layers.DEFAULT.withBedThicknessScale(1.5F).withContrastFrequency(0).withGravelThickness(0).withLensThickness(0);
+        var geology = new LayeredGeology(42, 512, 64, 0, 0, clean, 0, LayeredGeology.Stratigraphy.BASEMENT);
+        int taperedBedsFound = 0;
+        for (int z = -1024; z <= 1024 && taperedBedsFound < 10; z += 128) {
+            for (int x = -1024; x <= 1024 && taperedBedsFound < 10; x += 4) {
+                long left = geology.regionAt(x - 64, z);
+                long right = geology.regionAt(x + 64, z);
+                if (left == right) continue;
+                for (int band = 0; band < 6; band++) {
+                    for (int bed = 0; bed < LayeredGeology.BED_COUNT; bed++) {
+                        var anchor = new GeologySampler.Bedding(band, bed, 0, 0, 0);
+                        var interval = geology.matchingBedding(x, z, anchor);
+                        double h = interval.upperY() - interval.lowerY();
+                        if (h < 3.0) continue;
+                        RockType bot = geology.sample(x, interval.lowerY() + 0.05, z).type();
+                        RockType mid = geology.sample(x, interval.lowerY() + h * 0.5, z).type();
+                        RockType top = geology.sample(x, interval.upperY() - 0.05, z).type();
+                        if (bot == top && mid != bot) {
+                            taperedBedsFound++;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(taperedBedsFound >= 6,
+            "Transition zones should produce centered pinch-out wedges wrapped top & bottom by the neighbor: " + taperedBedsFound);
     }
 
     private static RockType bedRock(LayeredGeology geology, int x, int z, GeologySampler.Bedding anchor) {

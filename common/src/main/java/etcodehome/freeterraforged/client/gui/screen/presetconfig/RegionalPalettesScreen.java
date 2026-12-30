@@ -55,19 +55,21 @@ final class RegionalPalettesScreen extends Screen {
         this.releasePreview();
         int contentWidth = Math.min(this.width - 20, 660);
         this.contentX = (this.width - contentWidth) / 2;
-        int tabWidth = (contentWidth - 8) / 3;
+        int columns = 4;
+        int tabWidth = (contentWidth - (columns - 1) * 4) / columns;
         RegionalSequence[] sequences = RegionalSequence.values();
         for (int index = 0; index < sequences.length; index++) {
             var target = sequences[index];
             Button tab = this.addRenderableWidget(Button.builder(label("sequence." + target.getSerializedName()), button -> {
                 this.sequence = target;
                 this.rebuildWidgets();
-            }).bounds(this.contentX + (index % 3) * (tabWidth + 4), 21 + (index / 3) * 18, tabWidth, 17).build());
+            }).bounds(this.contentX + (index % columns) * (tabWidth + 4), 21 + (index / columns) * 18, tabWidth, 17).build());
             tab.active = target != this.sequence;
         }
 
+        int footerY = this.height - 24;
         this.editorY = 80;
-        this.rowHeight = this.height < 236 ? 25 : 30;
+        this.rowHeight = Math.min(28, Math.max(24, (footerY - this.editorY - 4) / Role.values().length));
         int editorWidth = contentWidth / 2;
         int addWidth = 46;
         var fields = this.inputs.computeIfAbsent(this.sequence, ignored -> new EnumMap<>(Role.class));
@@ -77,6 +79,8 @@ final class RegionalPalettesScreen extends Screen {
             field.setMaxLength(4096);
             if (role == Role.SHADING) {
                 field.setHint(label("shadingHint"));
+            } else if (role == Role.HIGHLIGHT) {
+                field.setHint(label("highlightHint"));
             }
             field.setValue(fields.computeIfAbsent(role, this::currentText));
             field.setResponder(text -> this.updateRole(role, field, text));
@@ -88,7 +92,6 @@ final class RegionalPalettesScreen extends Screen {
         }
         this.previewX = this.contentX + editorWidth + 10;
         int previewWidth = contentWidth - editorWidth - 10;
-        int footerY = this.height - 24;
         boolean biomeDriven = this.sequence.isBiomeDriven();
         boolean canDisable = RegionalSequence.hasSedimentaryPalette(this.draft.miscellaneous().geology.regionalPalettes(),
             this.sequence);
@@ -185,8 +188,13 @@ final class RegionalPalettesScreen extends Screen {
 
     private void markField(EditBox field, Role role, boolean invalid) {
         field.setTextColor(invalid ? 0xFF7777 : 0xE0E0E0);
+        String tooltipKey = switch (role) {
+            case SHADING -> "shadingInput";
+            case HIGHLIGHT -> "highlightInput";
+            default -> "input";
+        };
         field.setTooltip(invalid ? Tooltip.create(label("invalid"))
-            : Tooltip.create(label(role == Role.SHADING ? "shadingInput" : "input")));
+            : Tooltip.create(label(tooltipKey)));
     }
 
     private void updateDone() {

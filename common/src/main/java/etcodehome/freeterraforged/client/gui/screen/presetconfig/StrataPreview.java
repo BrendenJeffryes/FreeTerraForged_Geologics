@@ -3,6 +3,7 @@ package etcodehome.freeterraforged.client.gui.screen.presetconfig;
 import com.mojang.blaze3d.platform.NativeImage;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.GeologySettings;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.Preset;
+import etcodehome.freeterraforged.world.worldgen.geology.CreviceShading;
 import etcodehome.freeterraforged.world.worldgen.geology.GeologySampler;
 import etcodehome.freeterraforged.world.worldgen.geology.LayeredGeology;
 import etcodehome.freeterraforged.world.worldgen.geology.RegionalSequence;
@@ -161,8 +162,10 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
                     ? custom.is(BlockTags.STONE_ORE_REPLACEABLES)
                     : custom.is(Blocks.STONE) || custom.is(Blocks.GRANITE) || custom.is(Blocks.ANDESITE) || custom.is(Blocks.DIORITE)))) {
                     this.samples[index] = custom.getBlock();
-                    color = customColors.computeIfAbsent(custom.getBlock(),
-                        block -> abgr(block.defaultBlockState().getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col));
+                    color = customColors.computeIfAbsent(custom.getBlock(), block -> {
+                        int rgb = CreviceShading.textureRgb(block);
+                        return abgr(rgb >= 0 ? rgb : block.defaultBlockState().getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col);
+                    });
                 } else {
                     this.samples[index] = materials[visible.ordinal()];
                     color = colors[visible.ordinal()];

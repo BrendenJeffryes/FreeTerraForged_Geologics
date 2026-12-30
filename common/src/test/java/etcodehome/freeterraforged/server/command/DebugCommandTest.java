@@ -55,11 +55,12 @@ public class DebugCommandTest {
 		CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
 		FTFCommands.register(dispatcher);
 
-		// Operators (level 2+) see "debug" under "/ftf " and "flow" under "/ftf debug "
+		// Operators (level 2+) see "debug" under "/ftf " and subcommands under "/ftf debug "
 		assertTrue(suggest(dispatcher, "ftf ", 2).contains("debug"));
 		assertEquals(List.of("debug"), suggest(dispatcher, "ftf d", 2));
-		assertEquals(List.of("flow"), suggest(dispatcher, "ftf debug ", 2));
+		assertEquals(List.of("flow", "reloadgeology"), suggest(dispatcher, "ftf debug ", 2));
 		assertEquals(List.of("flow"), suggest(dispatcher, "ftf debug f", 2));
+		assertEquals(List.of("reloadgeology"), suggest(dispatcher, "ftf debug r", 2));
 
 		// Non-operators (level 0 and 1) do not receive suggestions and cannot parse the command
 		assertTrue(suggest(dispatcher, "ftf ", 0).isEmpty());
@@ -71,8 +72,15 @@ public class DebugCommandTest {
 		assertNotNull(opParse.getContext().getCommand());
 		assertTrue(opParse.getExceptions().isEmpty());
 
+		ParseResults<CommandSourceStack> reloadOpParse = dispatcher.parse("ftf debug reloadgeology", sourceWithPermission(2));
+		assertNotNull(reloadOpParse.getContext().getCommand());
+		assertTrue(reloadOpParse.getExceptions().isEmpty());
+
 		ParseResults<CommandSourceStack> nonOpParse = dispatcher.parse("ftf debug flow", sourceWithPermission(0));
 		assertNull(nonOpParse.getContext().getCommand());
+
+		ParseResults<CommandSourceStack> reloadNonOpParse = dispatcher.parse("ftf debug reloadgeology", sourceWithPermission(0));
+		assertNull(reloadNonOpParse.getContext().getCommand());
 	}
 
 	@Test

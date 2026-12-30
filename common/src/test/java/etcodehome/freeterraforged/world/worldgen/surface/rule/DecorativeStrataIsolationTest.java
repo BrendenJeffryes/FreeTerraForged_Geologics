@@ -58,7 +58,7 @@ class DecorativeStrataIsolationTest {
         decorated.miscellaneous().structuredStrata = true;
         decorated.miscellaneous().oreCompatibleStoneOnly = false;
         var settings = decorated.miscellaneous().geology;
-        decorated.miscellaneous().geology = settings.withFaultThrow(96)
+        decorated.miscellaneous().geology = settings.withUnconformities(true)
             .withLayers(settings.layers().withBedThicknessScale(1.5F))
             .withDecoration(new Decoration(1, 1, 1, new Outcrops(1)));
 

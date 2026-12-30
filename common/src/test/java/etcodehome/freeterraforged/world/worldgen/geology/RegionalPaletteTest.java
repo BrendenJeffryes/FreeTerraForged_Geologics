@@ -45,8 +45,7 @@ class RegionalPaletteTest {
         assertEquals(GeologySettings.DEFAULT_REGIONAL_PALETTES,
             Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, old).getOrThrow().miscellaneous().geology.regionalPalettes());
         var weighted = PALETTE.withWeight(3);
-        preset.miscellaneous().geology = preset.miscellaneous().geology.withRegionalPalette(SEQUENCE, weighted)
-            .withFaultThrow(8);
+        preset.miscellaneous().geology = preset.miscellaneous().geology.withRegionalPalette(SEQUENCE, weighted);
         var compact = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset.copy()).getOrThrow();
         for (var json : List.of(compact, EffectivePresetSnapshot.create(preset))) {
             var geology = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().miscellaneous().geology;
@@ -62,8 +61,15 @@ class RegionalPaletteTest {
         var palette = RegionalPalette.CODEC.parse(JsonOps.INSTANCE, old).getOrThrow();
         assertEquals(1, palette.weight());
         assertTrue(palette.shading().isEmpty());
+        assertTrue(palette.highlights().isEmpty());
         assertTrue(PALETTE.contains(id("deepslate")));
         assertEquals(List.of(id("coal_block")), palette.with(RegionalPalette.Role.SHADING, List.of(id("coal_block"))).shading());
+        var withHighlights = palette.with(RegionalPalette.Role.HIGHLIGHT, List.of(id("calcite"), id("smooth_quartz")));
+        assertEquals(List.of(id("calcite"), id("smooth_quartz")), withHighlights.highlights());
+        assertTrue(withHighlights.contains(id("calcite")));
+        var roundTrip = RegionalPalette.CODEC.parse(JsonOps.INSTANCE,
+            RegionalPalette.CODEC.encodeStart(JsonOps.INSTANCE, withHighlights).getOrThrow()).getOrThrow();
+        assertEquals(withHighlights, roundTrip);
         assertEquals(7, palette.withWeight(7).with(RegionalPalette.Role.PRIMARY, List.of()).weight());
         for (String input : List.of("{\"red_beds\":{\"weight\": -1}}", "{\"red_beds\":{\"weight\": 101}}",
             """
@@ -88,15 +94,20 @@ class RegionalPaletteTest {
             RegionalSequence.RED_BEDS, RegionalSequence.DELTA_PLAIN};
         var crystalline = new RegionalSequence[]{RegionalSequence.BANDED_GNEISS, RegionalSequence.MIGMATITE};
         var volcanic = new RegionalSequence[]{RegionalSequence.VOLCANIC_ARC, RegionalSequence.BASALT_AND_ASH};
+        var solid = new RegionalSequence[]{RegionalSequence.WHITE_STONE,
+            RegionalSequence.RED_BROWN_STONE, RegionalSequence.GRAY_STONE};
         for (long province = -300; province < 300; province++) {
             long roll = LayeredGeology.mix(province + 2179);
             var oldFamily = (LayeredGeology.mix(province + 631) & 1) == 0 ? volcanic
+                : Math.floorMod(LayeredGeology.mix(province + 2903), 3) == 0 ? solid
                 : (LayeredGeology.mix(province + 2129) & 1) == 0 ? crystalline : sedimentary;
             var selected = RegionalSequence.forProvince(province, true, 0.5, weights);
             assertNotSame(RegionalSequence.MESA, selected);
             assertSame(oldFamily[Math.floorMod(roll, oldFamily.length)], selected);
         }
 
+        // Disabling solid stone falls back cleanly to the remaining families.
+        for (var sequence : solid) weights[sequence.ordinal()] = 0;
         weights[SEQUENCE.ordinal()] = 3;
         int red = 0;
         for (int province = 0; province < 10_000; province++) {
@@ -111,6 +122,21 @@ class RegionalPaletteTest {
         for (long province = -300; province < 300; province++) {
             assertSame(SEQUENCE, RegionalSequence.forProvince(province, true, 0.5, weights));
         }
+
+        // Weighting among solid stone sequences respects relative weights.
+        weights[RegionalSequence.WHITE_STONE.ordinal()] = 3;
+        weights[RegionalSequence.RED_BROWN_STONE.ordinal()] = 1;
+        weights[RegionalSequence.GRAY_STONE.ordinal()] = 1;
+        int solidTotal = 0, whiteCount = 0;
+        for (int province = 0; province < 10_000; province++) {
+            var selected = RegionalSequence.forProvince(province, false, 0, weights);
+            if (selected.isSolid()) {
+                solidTotal++;
+                if (selected == RegionalSequence.WHITE_STONE) whiteCount++;
+            }
+        }
+        assertEquals(3333, solidTotal, 250);
+        assertEquals(solidTotal * 0.6, whiteCount, 150);
     }
 
     @Test
@@ -157,6 +183,27 @@ class RegionalPaletteTest {
             for (int y = 0; y < 256; y++) {
                 var sample = withSeams.sample(x, y, 0);
                 if (sample.paletteBlock() != null) observed.add(GeologicalSurfaceRules.materialFor(sample, false));
+            }
+        }
+        assertEquals(Set.of(Blocks.OBSIDIAN.defaultBlockState(), Blocks.PURPUR_BLOCK.defaultBlockState(),
+            Blocks.MOSS_BLOCK.defaultBlockState(), Blocks.BRICKS.defaultBlockState(),
+            Blocks.COPPER_BLOCK.defaultBlockState(), Blocks.GOLD_BLOCK.defaultBlockState()), observed);
+    }
+
+    @Test
+    void solidStonePaletteOverridesAllThreeRolesAndMatchesSpanSweep() {
+        var settings = GeologySettings.DISABLED.withRegionalPalette(RegionalSequence.GRAY_STONE, PALETTE);
+        var sampler = LayeredGeology.preview(42, 889, 64, 0, 0, settings, RegionalSequence.GRAY_STONE);
+        Set<BlockState> observed = new HashSet<>();
+        ColumnSpans spans = new ColumnSpans();
+        for (int x = -64; x <= 64; x += 8) {
+            spans.reset();
+            sampler.fillLayeredSpan(x, 12, 160, 0, 0.0, 0.0F, 0.0F, false, Blocks.STONE.defaultBlockState(), spans);
+            for (int y = 0; y <= 160; y++) {
+                var sample = sampler.sample(x, y, 12);
+                BlockState expected = GeologicalSurfaceRules.materialFor(sample, false);
+                assertEquals(expected, spans.get(y), "Span mismatch at (" + x + "," + y + ")");
+                observed.add(expected);
             }
         }
         assertEquals(Set.of(Blocks.OBSIDIAN.defaultBlockState(), Blocks.PURPUR_BLOCK.defaultBlockState(),

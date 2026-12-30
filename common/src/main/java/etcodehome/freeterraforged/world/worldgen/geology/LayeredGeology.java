@@ -18,6 +18,7 @@ public final class LayeredGeology implements GeologySampler {
     private static final int BAND_HEIGHT = 32;
     static final int BED_COUNT = 8;
     private static final double TRANSITION_WIDTH = 96.0;
+    private static final double TAPER_HALF = 0.10;
     private static final int DARK_PALETTE = 3;
     private static final long COVER_SALT = 0x6a09e667f3bcc909L;
     private static final RockType[][] PALETTES = {
@@ -57,6 +58,7 @@ public final class LayeredGeology implements GeologySampler {
     private final @Nullable RegionalSequence previewSequence;
     private final @Nullable VolcanoField volcanoField;
     private final ResolvedPalette[] regionalPalettes = new ResolvedPalette[RegionalSequence.values().length];
+    private final SolidPalette[] solidPalettes = new SolidPalette[RegionalSequence.values().length];
     private final int[] paletteWeights = new int[this.regionalPalettes.length];
     // Bounded per-worker caches reuse columns and Voronoi cell grids revisited by surface rules.
     private final ThreadLocal<WorkerState> cache = ThreadLocal.withInitial(WorkerState::new);
@@ -111,6 +113,11 @@ public final class LayeredGeology implements GeologySampler {
             this.paletteWeights[sequence.ordinal()] = palette.weight();
             this.regionalPalettes[sequence.ordinal()] = new ResolvedPalette(sequence, palette);
         });
+        for (RegionalSequence sequence : RegionalSequence.values()) {
+            if (sequence.isSolid()) {
+                this.solidPalettes[sequence.ordinal()] = new SolidPalette(sequence, this.regionalPalettes[sequence.ordinal()]);
+            }
+        }
     }
 
     public static LayeredGeology preview(long seed, int regionSize, int seaLevel, float tilt, float folding,
@@ -144,6 +151,11 @@ public final class LayeredGeology implements GeologySampler {
         if (cache.rock != null && y >= cache.rock.lowerBoundaryY() && y < cache.upper) {
             return cache.rock;
         }
+        if (this.stratigraphy != Stratigraphy.LEGACY && cache.provinceCount == 1 && cache.sequences[0].isSolid()) {
+            int localFloorY = (int) Math.floor(y);
+            cache.upper = localFloorY + 1.0;
+            return cache.rock = this.sampleSolidAt(cache, cache.provinces[0], cache.sequences[0], localFloorY, localFloorY);
+        }
         long band = this.bandAt(cache, y);
         double base = cache.reference + band * this.bandHeight;
         double bandEnd = cache.reference + (band + 1.0) * this.bandHeight;
@@ -154,6 +166,47 @@ public final class LayeredGeology implements GeologySampler {
             double lower = base + cache.offsets[bed];
             double upper = bed == BED_COUNT - 1 ? bandEnd : base + cache.offsets[bed + 1];
             if (y >= lower) {
+                if (this.stratigraphy != Stratigraphy.LEGACY) {
+                    if (cache.bedTapered[bed]) {
+                        double mid = 0.5 * (lower + upper);
+                        double half = 0.5 * (upper - lower) * cache.bedCenterFrac[bed];
+                        double cLo = mid - half;
+                        double cHi = mid + half;
+                        if (y >= cHi) {
+                            return this.sampleTaperOuter(cache, bed, y, cHi, upper);
+                        }
+                        if (y < cLo) {
+                            return this.sampleTaperOuter(cache, bed, y, lower, cLo);
+                        }
+                        int cSite = cache.bedCenterSite[bed];
+                        RegionalSequence cSeq = cache.sequences[cSite];
+                        if (cSeq.isSolid()) {
+                            int localFloorY = (int) Math.floor(y);
+                            double solidLower = Math.max(cLo, (double) localFloorY);
+                            cache.upper = Math.min(cHi, (double) (localFloorY + 1));
+                            return cache.rock = this.sampleSolidAt(cache, cache.provinces[cSite], cSeq, localFloorY, solidLower);
+                        }
+                        double cThick = cache.contrastThickness[bed];
+                        if (cache.contrasts[bed] != null && cThick > 1e-5) {
+                            double seamTop = cLo + cThick;
+                            if (y < seamTop) {
+                                cache.upper = seamTop;
+                                return cache.rock = new RockSample(cache.contrasts[bed], cLo, cache.contrastBlocks[bed]);
+                            }
+                            cLo = seamTop;
+                        }
+                        cache.upper = cHi;
+                        return cache.rock = new RockSample(cache.types[bed], cLo, cache.hostBlocks[bed]);
+                    }
+                    int sel = cache.bedSites[bed];
+                    RegionalSequence seq = cache.sequences[sel];
+                    if (seq != null && seq.isSolid()) {
+                        int localFloorY = (int) Math.floor(y);
+                        double solidLower = Math.max(lower, (double) localFloorY);
+                        cache.upper = Math.min(upper, (double) (localFloorY + 1));
+                        return cache.rock = this.sampleSolidAt(cache, cache.provinces[sel], seq, localFloorY, solidLower);
+                    }
+                }
                 RockType lens = bed == cache.gravelBed ? RockType.GRAVEL : cache.contrasts[bed];
                 double thickness = bed == cache.gravelBed ? cache.gravelThickness : cache.contrastThickness[bed];
                 if (lens != null && thickness > 1e-5) {
@@ -299,6 +352,10 @@ public final class LayeredGeology implements GeologySampler {
     ) {
         long province = cache.provinces[0];
         RegionalSequence sequence = cache.sequences[0];
+        if (sequence.isSolid()) {
+            this.fillSolidSpan(cache, province, sequence, topY, bottomY, displacement, oreCompatibleOnly, fallbackState, out);
+            return;
+        }
         boolean shifted = displacement != 0.0;
         BlockState gravelState = resolveState(RockType.GRAVEL, null, oreCompatibleOnly, fallbackState);
         int curY = topY;
@@ -439,8 +496,8 @@ public final class LayeredGeology implements GeologySampler {
         double bh = this.bandHeight;
         if (pCount == 2) {
             BandTemplate tpl0 = worker.bandTemplate(this, seam, provinces[0], sequences[0], band, oreCompatibleOnly);
-            BandTemplate tpl1 = worker.bandTemplate(this, seam, provinces[1], sequences[1], band, oreCompatibleOnly);
             tpls[0] = tpl0;
+            BandTemplate tpl1 = worker.bandTemplate(this, seam, provinces[1], sequences[1], band, oreCompatibleOnly, tpls, 1);
             tpls[1] = tpl1;
             double w0 = weights[0];
             double w1 = weights[1];
@@ -452,7 +509,7 @@ public final class LayeredGeology implements GeologySampler {
             return;
         }
         for (int s = 0; s < pCount; s++) {
-            tpls[s] = worker.bandTemplate(this, seam, provinces[s], sequences[s], band, oreCompatibleOnly);
+            tpls[s] = worker.bandTemplate(this, seam, provinces[s], sequences[s], band, oreCompatibleOnly, tpls, s);
         }
         for (int bed = 1; bed < BED_COUNT; bed++) {
             double blended = 0.0;
@@ -484,7 +541,10 @@ public final class LayeredGeology implements GeologySampler {
         double gravelSetting = this.layers.gravelThickness();
         int rawGravelBed = seam.rawGravelBed;
         int markerBed = seam.markerBed;
+        long band = seam.band;
         int[] bedSites = worker.scratchBedSites;
+        TaperInfo taper = worker.scratchTaper;
+        TaperInfo prevTaper = worker.scratchPrevTaper;
         seam.ensureNoise24(cache);
         double seamNoise = Double.NaN;
         int computedMask = 0;
@@ -493,16 +553,60 @@ public final class LayeredGeology implements GeologySampler {
             if (bedLower + displacement > (double) curY) {
                 continue;
             }
-            int bedBit = 1 << bed;
-            int sel;
-            if ((computedMask & bedBit) != 0) {
-                sel = bedSites[bed];
-            } else {
-                sel = selectProvincePrepared(cache, seam, bed);
-                bedSites[bed] = sel;
-                computedMask |= bedBit;
+            computeBedTaper(cache, seam, band, bed, taper);
+            int topSite = taper.tapered ? taper.outerSite : taper.centerSite;
+            bedSites[bed] = topSite;
+            computedMask |= (1 << bed);
+            if (taper.tapered) {
+                double bedUpper = base + offsets[bed + 1];
+                double mid = 0.5 * (bedLower + bedUpper);
+                double half = 0.5 * (bedUpper - bedLower) * taper.centerFrac;
+                double cLo = mid - half;
+                double cHi = mid + half;
+                BandTemplate outerTpl = tpls[taper.outerSite];
+                BandTemplate centerTpl = tpls[taper.centerSite];
+                curY = this.writeTaperOuterSpan(cache, outerTpl, bed, curY, bottomY, displacement, cHi, fallbackState, out);
+                if (curY < bottomY) break;
+                if (centerTpl.isSolid) {
+                    double wCLo = cLo + displacement;
+                    if (wCLo <= (double) curY) {
+                        int yLo = clampWorldLower(wCLo, bottomY, curY);
+                        this.fillSolidSpan(cache, centerTpl.province, centerTpl.sequence, curY, yLo, displacement, centerTpl.oreCompatibleOnly, fallbackState, out);
+                        curY = yLo - 1;
+                    }
+                } else {
+                    double cThick = 0.0;
+                    BlockState cMat = null;
+                    if (taper.centerFrac > 0.45 && centerTpl.contrastBaseEligible[bed] && !(bed == rawGravelBed && centerTpl.gravelAllowed)) {
+                        if (Double.isNaN(seamNoise)) seamNoise = seam.noise96(cache);
+                        double seamFade = clamp01((taper.centerFrac - 0.45) / 0.55);
+                        double rawT = computeContrastThickness(seamNoise, bed == markerBed, cHi - cLo, contrastWidth, cliffExposure);
+                        cThick = Math.min(rawT * seamFade, Math.max(0.0, (cHi - cLo) - 1.0));
+                        if (cThick > 1e-5) {
+                            cMat = centerTpl.contrastState(bed, fallbackState);
+                        }
+                    }
+                    double hostLower = cMat != null ? cLo + cThick : cLo;
+                    curY = writeBedSubLayers(
+                        curY, bottomY, displacement, cLo, hostLower, hostLower,
+                        centerTpl.hostState(bed, fallbackState), null, cMat, out
+                    );
+                }
+                if (curY < bottomY) break;
+                curY = this.writeTaperOuterSpan(cache, outerTpl, bed, curY, bottomY, displacement, bedLower, fallbackState, out);
+                continue;
             }
+            int sel = taper.centerSite;
             BandTemplate tpl = tpls[sel];
+            if (tpl.isSolid) {
+                double wBedLower = bedLower + displacement;
+                if (wBedLower <= (double) curY) {
+                    int yLo = clampWorldLower(wBedLower, bottomY, curY);
+                    this.fillSolidSpan(cache, tpl.province, tpl.sequence, curY, yLo, displacement, tpl.oreCompatibleOnly, fallbackState, out);
+                    curY = yLo - 1;
+                }
+                continue;
+            }
             double bedHeight = offsets[bed + 1] - offsets[bed];
             boolean isGravelBed = bed == rawGravelBed && tpl.gravelAllowed;
             boolean needContrast = !isGravelBed && tpl.contrastBaseEligible[bed];
@@ -514,13 +618,15 @@ public final class LayeredGeology implements GeologySampler {
                 if ((computedMask & prevBit) != 0) {
                     prevSel = bedSites[bed - 1];
                 } else {
-                    prevSel = selectProvincePrepared(cache, seam, bed - 1);
+                    computeBedTaper(cache, seam, band, bed - 1, prevTaper);
+                    prevSel = prevTaper.tapered ? prevTaper.outerSite : prevTaper.centerSite;
                     bedSites[bed - 1] = prevSel;
                     computedMask |= prevBit;
                 }
                 unitContact = prevSel == sel
                     ? tpl.sameSiteUnitContact[bed]
-                    : (tpls[prevSel].hostTypes[bed - 1] != tpl.hostTypes[bed]
+                    : (tpls[prevSel].isSolid
+                        || tpls[prevSel].hostTypes[bed - 1] != tpl.hostTypes[bed]
                         || tpls[prevSel].hostBlocks[bed - 1] != tpl.hostBlocks[bed]);
             }
             double accentThick = 0.0;
@@ -683,7 +789,9 @@ public final class LayeredGeology implements GeologySampler {
         double top = bed == BED_COUNT - 1 ? cache.reference + (band + 1.0) * this.bandHeight : base + cache.offsets[bed + 1];
         RegionalSequence seq;
         if (cache.band == band) {
-            seq = cache.sequences[cache.bedSites[bed]];
+            int site = cache.bedTapered[bed] && cache.bedCenterFrac[bed] >= 0.5
+                ? cache.bedCenterSite[bed] : cache.bedSites[bed];
+            seq = cache.sequences[site];
         } else if (cache.provinceCount == 1) {
             seq = cache.sequences[0];
         } else {
@@ -723,6 +831,7 @@ public final class LayeredGeology implements GeologySampler {
             cache.noise24Ready = false;
             cache.noise96Ready = false;
             cache.noise120Ready = false;
+            cache.solidNoiseReady = false;
             this.prepareProvinces(cache, worker, x, z, mesaWeight);
             cache.band = Long.MIN_VALUE;
             cache.offsetBand = Long.MIN_VALUE;
@@ -763,16 +872,30 @@ public final class LayeredGeology implements GeologySampler {
         if (cache.provinceCount == 1) {
             for (int bed = 0; bed < BED_COUNT; bed++) {
                 cache.bedSites[bed] = 0;
+                cache.bedTapered[bed] = false;
             }
         } else {
             cache.ensureNoise24();
+            seam.ensureNoise24(cache);
+            TaperInfo taper = worker.scratchTaper;
             for (int bed = 0; bed < BED_COUNT; bed++) {
-                cache.bedSites[bed] = selectProvinceCached(cache, seam, bed);
+                if (legacy) {
+                    cache.bedSites[bed] = selectProvincePrepared(cache, seam, bed);
+                    cache.bedTapered[bed] = false;
+                } else {
+                    computeBedTaper(cache, seam, band, bed, taper);
+                    cache.bedTapered[bed] = taper.tapered;
+                    cache.bedCenterSite[bed] = taper.centerSite;
+                    cache.bedOuterSite[bed] = taper.outerSite;
+                    cache.bedCenterFrac[bed] = taper.centerFrac;
+                    // bedSites stores the site exposed at the top of the bed (outerSite when tapered, else centerSite).
+                    cache.bedSites[bed] = taper.tapered ? taper.outerSite : taper.centerSite;
+                }
             }
         }
         int gravelBed = seam.rawGravelBed;
         // Seam placement and thickness are shared across provinces so seams continue through contacts.
-        cache.gravelBed = this.layers.gravelThickness() > 0 && seam.gravelBitSet
+        cache.gravelBed = !cache.bedTapered[gravelBed] && this.layers.gravelThickness() > 0 && seam.gravelBitSet
             && (legacy || cache.sequences[cache.bedSites[gravelBed]].gravelSeams) ? gravelBed : -1;
         double seamNoise = Double.NaN;
         if (cache.gravelBed >= 0) {
@@ -786,6 +909,40 @@ public final class LayeredGeology implements GeologySampler {
         double maxLensThick = this.layers.lensThickness();
         for (int bed = 0; bed < BED_COUNT; bed++) {
             long detailHash = seam.detailHashes[bed];
+            if (!legacy && cache.bedTapered[bed]) {
+                int oSite = cache.bedOuterSite[bed];
+                RegionalSequence oSeq = cache.sequences[oSite];
+                RegionalSequence.Profile oProf = cache.profiles[oSite];
+                ResolvedPalette oOverride = this.regionalPalettes[oSeq.ordinal()];
+                cache.outerTypes[bed] = oProf.rock(bed);
+                cache.outerHostBlocks[bed] = oOverride == null ? null : oOverride.host(oProf, band, bed);
+
+                int cSite = cache.bedCenterSite[bed];
+                RegionalSequence cSeq = cache.sequences[cSite];
+                RegionalSequence.Profile cProf = cache.profiles[cSite];
+                ResolvedPalette cOverride = this.regionalPalettes[cSeq.ordinal()];
+                cache.types[bed] = cProf.rock(bed);
+                cache.hostBlocks[bed] = cOverride == null ? null : cOverride.host(cProf, band, bed);
+                cache.lenses[bed] = null;
+                cache.lensBlocks[bed] = null;
+                cache.lensThickness[bed] = 0;
+                cache.contrasts[bed] = null;
+                cache.contrastBlocks[bed] = null;
+                cache.contrastThickness[bed] = 0;
+                double cFrac = cache.bedCenterFrac[bed];
+                boolean centerGravel = bed == gravelBed && this.layers.gravelThickness() > 0
+                    && seam.gravelBitSet && cSeq.gravelSeams;
+                if (!cSeq.isSolid() && cFrac > 0.45 && !centerGravel && (bed == markerBed || seam.contrastEligible[bed])) {
+                    cache.contrasts[bed] = cSeq.marker == cache.types[bed] ? cSeq.lens : cSeq.marker;
+                    if (cOverride != null) cache.contrastBlocks[bed] = ResolvedPalette.pick(cOverride.contrast, band + bed);
+                    if (Double.isNaN(seamNoise)) seamNoise = seam.noise96(cache);
+                    double wedgeHeight = (cache.offsets[bed + 1] - cache.offsets[bed]) * cFrac;
+                    double seamFade = clamp01((cFrac - 0.45) / 0.55);
+                    double rawT = computeContrastThickness(seamNoise, bed == markerBed, wedgeHeight, contrastWidth, cache.cliffExposure);
+                    cache.contrastThickness[bed] = Math.min(rawT * seamFade, Math.max(0.0, wedgeHeight - 1.0));
+                }
+                continue;
+            }
             int selected = cache.bedSites[bed];
             RegionalSequence sequence = cache.sequences[selected];
             RegionalSequence.Profile profile = cache.profiles[selected];
@@ -815,8 +972,20 @@ public final class LayeredGeology implements GeologySampler {
                 cache.types[bed] = profile.rock(bed);
             }
             cache.hostBlocks[bed] = override == null ? null : override.host(profile, band, bed);
-            boolean unitContact = legacy || bed == 0 || cache.types[bed - 1] != cache.types[bed]
-                || cache.hostBlocks[bed - 1] != cache.hostBlocks[bed];
+            if (!legacy && sequence.isSolid()) {
+                cache.lenses[bed] = null;
+                cache.lensBlocks[bed] = null;
+                cache.lensThickness[bed] = 0;
+                cache.contrasts[bed] = null;
+                cache.contrastBlocks[bed] = null;
+                cache.contrastThickness[bed] = 0;
+                continue;
+            }
+            boolean prevSolid = !legacy && bed > 0 && cache.sequences[cache.bedSites[bed - 1]].isSolid();
+            RockType prevType = bed > 0 ? (cache.bedTapered[bed - 1] ? cache.outerTypes[bed - 1] : cache.types[bed - 1]) : null;
+            BlockState prevBlock = bed > 0 ? (cache.bedTapered[bed - 1] ? cache.outerHostBlocks[bed - 1] : cache.hostBlocks[bed - 1]) : null;
+            boolean unitContact = legacy || bed == 0 || prevSolid || prevType != cache.types[bed]
+                || prevBlock != cache.hostBlocks[bed];
             cache.lenses[bed] = null;
             cache.lensBlocks[bed] = null;
             cache.lensThickness[bed] = 0;
@@ -884,6 +1053,140 @@ public final class LayeredGeology implements GeologySampler {
     private static int selectProvinceCached(ColumnCache cache, SeamBandInfo seam, int bed) {
         seam.ensureNoise24(cache);
         return selectProvincePrepared(cache, seam, bed);
+    }
+
+    private RockSample sampleTaperOuter(ColumnCache cache, int bed, double y, double lower, double upper) {
+        int oSite = cache.bedOuterSite[bed];
+        RegionalSequence oSeq = cache.sequences[oSite];
+        if (oSeq.isSolid()) {
+            int localFloorY = (int) Math.floor(y);
+            double solidLower = Math.max(lower, (double) localFloorY);
+            cache.upper = Math.min(upper, (double) (localFloorY + 1));
+            return cache.rock = this.sampleSolidAt(cache, cache.provinces[oSite], oSeq, localFloorY, solidLower);
+        }
+        cache.upper = upper;
+        return cache.rock = new RockSample(cache.outerTypes[bed], lower, cache.outerHostBlocks[bed]);
+    }
+
+    private int writeTaperOuterSpan(
+            ColumnCache cache,
+            BandTemplate outerTpl,
+            int bed,
+            int curY,
+            int bottomY,
+            double displacement,
+            double lower,
+            @Nullable BlockState fallbackState,
+            ColumnSpans out
+    ) {
+        double wLower = lower + displacement;
+        if (wLower > (double) curY) {
+            return curY;
+        }
+        int yLo = clampWorldLower(wLower, bottomY, curY);
+        if (outerTpl.isSolid) {
+            this.fillSolidSpan(cache, outerTpl.province, outerTpl.sequence, curY, yLo, displacement,
+                outerTpl.oreCompatibleOnly, fallbackState, out);
+        } else {
+            out.add(curY, yLo, outerTpl.hostState(bed, fallbackState));
+        }
+        return yLo - 1;
+    }
+
+    /**
+     * Computes Option A centered pinch-out tapering for a bed in a multi-province transition.
+     * Keeps full bed thickness for most of the tongue and narrows symmetrically to a 1-block point near the tip.
+     */
+    private static void computeBedTaper(ColumnCache cache, SeamBandInfo seam, long band, int bed, TaperInfo out) {
+        double n = seam.noise24Fast(cache, bed);
+        double raw = 0.5 + 0.68 * n;
+        double selector = raw <= TAPER_HALF ? TAPER_HALF : (raw >= 1.0 - TAPER_HALF ? 1.0 - TAPER_HALF : raw);
+        int count = cache.provinceCount;
+        int sel;
+        double cumLo, cumHi;
+        if (count == 2) {
+            double w0 = cache.weights[0];
+            if (selector < w0) {
+                sel = 0;
+                cumLo = 0.0;
+                cumHi = w0;
+            } else {
+                sel = 1;
+                cumLo = w0;
+                cumHi = 1.0;
+            }
+        } else {
+            cumLo = 0.0;
+            sel = count - 1;
+            cumHi = 1.0;
+            for (int site = 0; site < count; site++) {
+                double next = cumLo + cache.weights[site];
+                if (selector < next || site == count - 1) {
+                    sel = site;
+                    cumHi = site == count - 1 ? 1.0 : next;
+                    break;
+                }
+                cumLo = next;
+            }
+        }
+        double dLo = sel > 0 ? selector - cumLo : Double.POSITIVE_INFINITY;
+        double dHi = sel + 1 < count ? cumHi - selector : Double.POSITIVE_INFINITY;
+        double minD = dLo < dHi ? dLo : dHi;
+        if (minD >= TAPER_HALF) {
+            out.tapered = false;
+            out.centerSite = sel;
+            out.outerSite = sel;
+            out.centerFrac = 1.0;
+            return;
+        }
+        int leftSite = dLo < dHi ? sel - 1 : sel;
+        int rightSite = leftSite + 1;
+        double boundary = dLo < dHi ? cumLo : cumHi;
+        double u = clamp01((boundary - selector + TAPER_HALF) / (2.0 * TAPER_HALF));
+        double smoothLeft = u * u * (3.0 - 2.0 * u);
+
+        boolean leftSolid = cache.sequences[leftSite].isSolid();
+        boolean rightSolid = cache.sequences[rightSite].isSolid();
+        int centerSite, outerSite;
+        double centerFrac;
+        if (leftSolid != rightSolid) {
+            // Strata always pinches symmetrically to a point inside solid stone.
+            centerSite = leftSolid ? rightSite : leftSite;
+            outerSite = leftSolid ? leftSite : rightSite;
+            double rawFrac = centerSite == leftSite ? smoothLeft : (1.0 - smoothLeft);
+            // Fuller shoulder keeps strata tongues thicker longer before tapering smoothly to a 1-block point.
+            centerFrac = rawFrac * (1.42 - 0.42 * rawFrac);
+        } else {
+            // Alternate which side forms the centered pinch-out per bed so both provinces taper cleanly.
+            boolean leftInCenter = ((band + bed) & 1L) == 0L;
+            centerSite = leftInCenter ? leftSite : rightSite;
+            outerSite = leftInCenter ? rightSite : leftSite;
+            double rawFrac = leftInCenter ? smoothLeft : (1.0 - smoothLeft);
+            centerFrac = rawFrac * (1.35 - 0.35 * rawFrac);
+        }
+        if (centerFrac >= 1.0 - 1e-5) {
+            out.tapered = false;
+            out.centerSite = centerSite;
+            out.outerSite = centerSite;
+            out.centerFrac = 1.0;
+        } else if (centerFrac <= 1e-5) {
+            out.tapered = false;
+            out.centerSite = outerSite;
+            out.outerSite = outerSite;
+            out.centerFrac = 1.0;
+        } else {
+            out.tapered = true;
+            out.centerSite = centerSite;
+            out.outerSite = outerSite;
+            out.centerFrac = centerFrac;
+        }
+    }
+
+    private static final class TaperInfo {
+        boolean tapered;
+        int centerSite;
+        int outerSite;
+        double centerFrac;
     }
 
     private static int selectProvincePrepared(ColumnCache cache, SeamBandInfo seam, int bed) {
@@ -1138,6 +1441,17 @@ public final class LayeredGeology implements GeologySampler {
         return column.reference;
     }
 
+    /** Zero-allocation lookup of the column's fold reference elevation (independent of mesaWeight). */
+    double cachedReferenceY(int x, int z) {
+        WorkerState worker = this.cache.get();
+        int slot = ((z & 3) << 5) | (x & 31);
+        ColumnCache c = worker.columns[slot];
+        if (c != null && c.initialized && c.x == x && c.z == z) {
+            return c.reference;
+        }
+        return this.column(worker, x, z, 0.0F).reference;
+    }
+
     static double magmaticActivity(long seed, double x, double z) {
         return noise(seed + 3113, x / 1350.0, z / 1350.0);
     }
@@ -1164,6 +1478,247 @@ public final class LayeredGeology implements GeologySampler {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
         value = (value ^ (value >>> 27)) * 0x94d049bb133111ebL;
         return value ^ (value >>> 31);
+    }
+
+    private RockSample sampleSolidAt(ColumnCache cache, long province, RegionalSequence sequence,
+                                     int localFloorY, double lowerBoundaryY) {
+        SolidPalette sp = this.solidPalettes[sequence.ordinal()];
+        cache.ensureSolidNoise();
+        long s = mix(this.seed ^ province ^ 0x9e3779b97f4a7c15L);
+        long sM1 = s + 101L, sM2 = s + 211L;
+        long sE1 = s + 307L, sE2 = s + 409L;
+        long sF1 = s + 521L, sF2 = s + 641L;
+
+        double nym = localFloorY / 14.0;
+        long gym = (long) Math.floor(nym);
+        double tym = nym - gym;
+        tym = tym * tym * (3.0 - 2.0 * tym);
+        double invTym = 1.0 - tym;
+        long ymm0 = Long.rotateLeft(mix(gym), 17);
+        long ymm1 = Long.rotateLeft(mix(gym + 1L), 17);
+        double macro1 = cache.evalMacroPlane(sM1 ^ ymm0) * invTym + cache.evalMacroPlane(sM1 ^ ymm1) * tym;
+        double macro2 = cache.evalMacroPlane(sM2 ^ ymm0) * invTym + cache.evalMacroPlane(sM2 ^ ymm1) * tym;
+
+        double nye = localFloorY / 6.0;
+        long gye = (long) Math.floor(nye);
+        double tye = nye - gye;
+        tye = tye * tye * (3.0 - 2.0 * tye);
+        double invTye = 1.0 - tye;
+        long yme0 = Long.rotateLeft(mix(gye), 17);
+        long yme1 = Long.rotateLeft(mix(gye + 1L), 17);
+        double meso1 = cache.evalMesoPlane(sE1 ^ yme0) * invTye + cache.evalMesoPlane(sE1 ^ yme1) * tye;
+        double meso2 = cache.evalMesoPlane(sE2 ^ yme0) * invTye + cache.evalMesoPlane(sE2 ^ yme1) * tye;
+
+        double nyf = localFloorY / 3.0;
+        long gyf = (long) Math.floor(nyf);
+        double tyf = nyf - gyf;
+        tyf = tyf * tyf * (3.0 - 2.0 * tyf);
+        double invTyf = 1.0 - tyf;
+        long ymf0 = Long.rotateLeft(mix(gyf), 17);
+        long ymf1 = Long.rotateLeft(mix(gyf + 1L), 17);
+        double fine1 = cache.evalFinePlane(sF1 ^ ymf0) * invTyf + cache.evalFinePlane(sF1 ^ ymf1) * tyf;
+        double fine2 = cache.evalFinePlane(sF2 ^ ymf0) * invTyf + cache.evalFinePlane(sF2 ^ ymf1) * tyf;
+
+        int slot = selectSolidSlot(sp, macro1, macro2, meso1, meso2, fine1, fine2);
+        return new RockSample(sp.types[slot], lowerBoundaryY, sp.blocks[slot]);
+    }
+
+    private void fillSolidSpan(
+            ColumnCache cache,
+            long province,
+            RegionalSequence sequence,
+            int topY,
+            int bottomY,
+            double displacement,
+            boolean oreCompatibleOnly,
+            @Nullable BlockState fallbackState,
+            ColumnSpans out
+    ) {
+        if (topY < bottomY) return;
+        SolidPalette sp = this.solidPalettes[sequence.ordinal()];
+        BlockState[] states = sp.states(oreCompatibleOnly);
+        cache.ensureSolidNoise();
+        long s = mix(this.seed ^ province ^ 0x9e3779b97f4a7c15L);
+        long sM1 = s + 101L, sM2 = s + 211L;
+        long sE1 = s + 307L, sE2 = s + 409L;
+        long sF1 = s + 521L, sF2 = s + 641L;
+        boolean shifted = displacement != 0.0;
+
+        long curGym = Long.MIN_VALUE;
+        double pm1Lo = 0, pm1Hi = 0, pm2Lo = 0, pm2Hi = 0;
+        long curGye = Long.MIN_VALUE;
+        double pe1Lo = 0, pe1Hi = 0, pe2Lo = 0, pe2Hi = 0;
+        long curGyf = Long.MIN_VALUE;
+        double pf1Lo = 0, pf1Hi = 0, pf2Lo = 0, pf2Hi = 0;
+
+        for (int wy = topY; wy >= bottomY; wy--) {
+            double localTop = shifted ? Math.nextUp(Math.nextUp((double) wy) - displacement) : (double) wy;
+            int localFloorY = (int) Math.floor(localTop);
+            if (shifted && (double) localFloorY + displacement > (double) wy) {
+                localFloorY--;
+            }
+
+            double nym = localFloorY / 14.0;
+            long gym = (long) Math.floor(nym);
+            if (gym != curGym) {
+                if (gym == curGym - 1L) {
+                    pm1Hi = pm1Lo;
+                    pm2Hi = pm2Lo;
+                    long ymm0 = Long.rotateLeft(mix(gym), 17);
+                    pm1Lo = cache.evalMacroPlane(sM1 ^ ymm0);
+                    pm2Lo = cache.evalMacroPlane(sM2 ^ ymm0);
+                } else {
+                    long ymm0 = Long.rotateLeft(mix(gym), 17);
+                    long ymm1 = Long.rotateLeft(mix(gym + 1L), 17);
+                    pm1Lo = cache.evalMacroPlane(sM1 ^ ymm0);
+                    pm1Hi = cache.evalMacroPlane(sM1 ^ ymm1);
+                    pm2Lo = cache.evalMacroPlane(sM2 ^ ymm0);
+                    pm2Hi = cache.evalMacroPlane(sM2 ^ ymm1);
+                }
+                curGym = gym;
+            }
+            double tym = nym - gym;
+            tym = tym * tym * (3.0 - 2.0 * tym);
+            double invTym = 1.0 - tym;
+            double macro1 = pm1Lo * invTym + pm1Hi * tym;
+            double macro2 = pm2Lo * invTym + pm2Hi * tym;
+
+            double nye = localFloorY / 6.0;
+            long gye = (long) Math.floor(nye);
+            if (gye != curGye) {
+                if (gye == curGye - 1L) {
+                    pe1Hi = pe1Lo;
+                    pe2Hi = pe2Lo;
+                    long yme0 = Long.rotateLeft(mix(gye), 17);
+                    pe1Lo = cache.evalMesoPlane(sE1 ^ yme0);
+                    pe2Lo = cache.evalMesoPlane(sE2 ^ yme0);
+                } else {
+                    long yme0 = Long.rotateLeft(mix(gye), 17);
+                    long yme1 = Long.rotateLeft(mix(gye + 1L), 17);
+                    pe1Lo = cache.evalMesoPlane(sE1 ^ yme0);
+                    pe1Hi = cache.evalMesoPlane(sE1 ^ yme1);
+                    pe2Lo = cache.evalMesoPlane(sE2 ^ yme0);
+                    pe2Hi = cache.evalMesoPlane(sE2 ^ yme1);
+                }
+                curGye = gye;
+            }
+            double tye = nye - gye;
+            tye = tye * tye * (3.0 - 2.0 * tye);
+            double invTye = 1.0 - tye;
+            double meso1 = pe1Lo * invTye + pe1Hi * tye;
+            double meso2 = pe2Lo * invTye + pe2Hi * tye;
+
+            double nyf = localFloorY / 3.0;
+            long gyf = (long) Math.floor(nyf);
+            if (gyf != curGyf) {
+                if (gyf == curGyf - 1L) {
+                    pf1Hi = pf1Lo;
+                    pf2Hi = pf2Lo;
+                    long ymf0 = Long.rotateLeft(mix(gyf), 17);
+                    pf1Lo = cache.evalFinePlane(sF1 ^ ymf0);
+                    pf2Lo = cache.evalFinePlane(sF2 ^ ymf0);
+                } else {
+                    long ymf0 = Long.rotateLeft(mix(gyf), 17);
+                    long ymf1 = Long.rotateLeft(mix(gyf + 1L), 17);
+                    pf1Lo = cache.evalFinePlane(sF1 ^ ymf0);
+                    pf1Hi = cache.evalFinePlane(sF1 ^ ymf1);
+                    pf2Lo = cache.evalFinePlane(sF2 ^ ymf0);
+                    pf2Hi = cache.evalFinePlane(sF2 ^ ymf1);
+                }
+                curGyf = gyf;
+            }
+            double tyf = nyf - gyf;
+            tyf = tyf * tyf * (3.0 - 2.0 * tyf);
+            double invTyf = 1.0 - tyf;
+            double fine1 = pf1Lo * invTyf + pf1Hi * tyf;
+            double fine2 = pf2Lo * invTyf + pf2Hi * tyf;
+
+            int slot = selectSolidSlot(sp, macro1, macro2, meso1, meso2, fine1, fine2);
+            BlockState mat = states[slot];
+            out.add(wy, wy, mat != null ? mat : fallbackState);
+        }
+    }
+
+    private static int selectSolidSlot(
+            SolidPalette sp,
+            double macro1, double macro2,
+            double meso1, double meso2,
+            double fine1, double fine2
+    ) {
+        double roleField = 0.52 * macro1 + 0.34 * meso1 + 0.14 * fine1;
+        double variantField = 0.55 * macro2 + 0.32 * meso2 + 0.13 * fine2;
+        double accentField = 0.58 * meso2 - 0.28 * fine1 + 0.14 * fine2;
+        if (sp.contrastCount > 0 && accentField > 0.32) {
+            return sp.contrastOffset + pickSolidIndex(sp.contrastCount, roleField);
+        }
+        if (sp.secondaryCount > 0 && roleField < -0.09) {
+            return sp.secondaryOffset + pickSolidIndex(sp.secondaryCount, variantField);
+        }
+        return pickSolidIndex(sp.primaryCount, variantField);
+    }
+
+    private static int pickSolidIndex(int count, double field) {
+        if (count <= 1) return 0;
+        if (count == 2) return field < 0.0 ? 0 : 1;
+        double u = clamp01(0.5 + field * 1.4);
+        int idx = (int) (u * count);
+        return idx >= count ? count - 1 : idx;
+    }
+
+    private static final class SolidPalette {
+        final int primaryCount;
+        final int secondaryOffset;
+        final int secondaryCount;
+        final int contrastOffset;
+        final int contrastCount;
+        final RockType[] types;
+        final @Nullable BlockState[] blocks;
+        private volatile BlockState @Nullable [] fullStates;
+        private volatile BlockState @Nullable [] oreStates;
+
+        SolidPalette(RegionalSequence sequence, @Nullable ResolvedPalette override) {
+            List<RockType> defPrimary = sequence.defaultRocks(RegionalPalette.Role.PRIMARY);
+            List<RockType> defSecondary = sequence.defaultRocks(RegionalPalette.Role.SECONDARY);
+            List<RockType> defContrast = sequence.defaultRocks(RegionalPalette.Role.CONTRAST);
+            BlockState[] ovPrimary = override != null && override.primary.length > 0 ? override.primary : null;
+            BlockState[] ovSecondary = override != null && override.secondary.length > 0 ? override.secondary : null;
+            BlockState[] ovContrast = override != null && override.contrast.length > 0 ? override.contrast : null;
+
+            this.primaryCount = ovPrimary != null ? ovPrimary.length : defPrimary.size();
+            this.secondaryOffset = this.primaryCount;
+            this.secondaryCount = ovSecondary != null ? ovSecondary.length : defSecondary.size();
+            this.contrastOffset = this.secondaryOffset + this.secondaryCount;
+            this.contrastCount = ovContrast != null ? ovContrast.length : defContrast.size();
+
+            int total = this.contrastOffset + this.contrastCount;
+            this.types = new RockType[total];
+            this.blocks = new BlockState[total];
+            fillRole(0, this.primaryCount, defPrimary, ovPrimary, sequence.primaryRock());
+            fillRole(this.secondaryOffset, this.secondaryCount, defSecondary, ovSecondary, sequence.lens);
+            fillRole(this.contrastOffset, this.contrastCount, defContrast, ovContrast, sequence.marker);
+        }
+
+        private void fillRole(int offset, int count, List<RockType> defaults, @Nullable BlockState[] overrides, RockType fallback) {
+            for (int i = 0; i < count; i++) {
+                this.types[offset + i] = defaults.isEmpty() ? fallback : defaults.get(i % defaults.size());
+                this.blocks[offset + i] = overrides != null ? overrides[i] : null;
+            }
+        }
+
+        BlockState[] states(boolean oreCompatibleOnly) {
+            BlockState[] cached = oreCompatibleOnly ? this.oreStates : this.fullStates;
+            if (cached != null) return cached;
+            BlockState[] resolved = new BlockState[this.types.length];
+            for (int i = 0; i < resolved.length; i++) {
+                resolved[i] = resolveState(this.types[i], this.blocks[i], oreCompatibleOnly, null);
+            }
+            if (oreCompatibleOnly) {
+                this.oreStates = resolved;
+            } else {
+                this.fullStates = resolved;
+            }
+            return resolved;
+        }
     }
 
     private static final class ResolvedPalette {
@@ -1207,8 +1762,11 @@ public final class LayeredGeology implements GeologySampler {
         final double[] scratchDist = new double[25];
         final int[] scratchActiveSites = new int[25];
         final BandTemplate[] scratchTemplates = new BandTemplate[27];
+        final BandTemplate[] overflowTemplates = new BandTemplate[27];
         final double[] scratchOffsets = new double[BED_COUNT + 1];
         final int[] scratchBedSites = new int[BED_COUNT];
+        final TaperInfo scratchTaper = new TaperInfo();
+        final TaperInfo scratchPrevTaper = new TaperInfo();
 
         VoronoiGrid voronoi(int gx, int gz, long seed) {
             int slot = ((gz & 1) << 1) | (gx & 1);
@@ -1242,6 +1800,19 @@ public final class LayeredGeology implements GeologySampler {
                 long band,
                 boolean oreCompatibleOnly
         ) {
+            return this.bandTemplate(owner, seam, province, sequence, band, oreCompatibleOnly, null, 0);
+        }
+
+        BandTemplate bandTemplate(
+                LayeredGeology owner,
+                SeamBandInfo seam,
+                long province,
+                RegionalSequence sequence,
+                long band,
+                boolean oreCompatibleOnly,
+                BandTemplate @Nullable [] pinned,
+                int pinnedCount
+        ) {
             int base = ((int) band & 31) << 2;
             BandTemplate[] arr = this.templates;
             for (int i = 0; i < 4; i++) {
@@ -1256,7 +1827,29 @@ public final class LayeredGeology implements GeologySampler {
                     return tpl;
                 }
             }
+            if (pinned != null && pinnedCount >= 4) {
+                BandTemplate tpl = this.overflowTemplates[pinnedCount];
+                if (tpl == null) {
+                    tpl = this.overflowTemplates[pinnedCount] = new BandTemplate();
+                }
+                tpl.init(owner, seam, province, sequence, band, oreCompatibleOnly);
+                return tpl;
+            }
             int evict = this.templateEvict++ & 3;
+            if (pinned != null && pinnedCount > 0) {
+                for (int tries = 0; tries < 4; tries++) {
+                    BandTemplate candidate = arr[base + evict];
+                    boolean inUse = false;
+                    for (int p = 0; p < pinnedCount; p++) {
+                        if (pinned[p] == candidate) {
+                            inUse = true;
+                            break;
+                        }
+                    }
+                    if (!inUse) break;
+                    evict = this.templateEvict++ & 3;
+                }
+            }
             BandTemplate tpl = arr[base + evict];
             tpl.init(owner, seam, province, sequence, band, oreCompatibleOnly);
             return tpl;
@@ -1414,6 +2007,7 @@ public final class LayeredGeology implements GeologySampler {
     /** Pre-resolved per-province band layout reused across all columns in the same province & band. */
     private static final class BandTemplate {
         boolean valid;
+        boolean isSolid;
         long band, province;
         RegionalSequence sequence;
         boolean oreCompatibleOnly;
@@ -1457,6 +2051,7 @@ public final class LayeredGeology implements GeologySampler {
                 boolean oreCompatibleOnly
         ) {
             this.valid = true;
+            this.isSolid = sequence.isSolid();
             this.band = band;
             this.province = province;
             this.sequence = sequence;
@@ -1483,6 +2078,12 @@ public final class LayeredGeology implements GeologySampler {
                     this.rawContact[bed] = rc;
                     this.offsets[bed] = (0.75 * rc + 0.25 * bed / BED_COUNT) * owner.bandHeight;
                 }
+            }
+
+            if (this.isSolid) {
+                this.gravelAllowed = false;
+                this.gravelBed = -1;
+                return;
             }
 
             this.gravelAllowed = owner.layers.gravelThickness() > 0 && seam.gravelBitSet && sequence.gravelSeams;
@@ -1586,7 +2187,7 @@ public final class LayeredGeology implements GeologySampler {
         float cliffExposure;
         float mesaWeight;
         boolean initialized;
-        boolean noise24Ready, noise96Ready, noise120Ready;
+        boolean noise24Ready, noise96Ready, noise120Ready, solidNoiseReady;
         int x, z, gravelBed, provinceCount;
         double gravelThickness, lensStrength;
         long gx24, gz24;
@@ -1598,10 +2199,22 @@ public final class LayeredGeology implements GeologySampler {
         long gx120, gz120;
         double tx120, invTx120, tz120, invTz120;
         long c120_00, c120_10, c120_01, c120_11;
+        double smTx, smInvTx, smTz, smInvTz;
+        long smC00, smC10, smC01, smC11;
+        double seTx, seInvTx, seTz, seInvTz;
+        long seC00, seC10, seC01, seC11;
+        double sfTx, sfInvTx, sfTz, sfInvTz;
+        long sfC00, sfC10, sfC01, sfC11;
         final long[] provinces = new long[27];
         final RegionalSequence[] sequences = new RegionalSequence[27];
         final RegionalSequence.Profile[] profiles = new RegionalSequence.Profile[27];
         final int[] bedSites = new int[BED_COUNT];
+        final boolean[] bedTapered = new boolean[BED_COUNT];
+        final int[] bedCenterSite = new int[BED_COUNT];
+        final int[] bedOuterSite = new int[BED_COUNT];
+        final double[] bedCenterFrac = new double[BED_COUNT];
+        final RockType[] outerTypes = new RockType[BED_COUNT];
+        final BlockState[] outerHostBlocks = new BlockState[BED_COUNT];
         final double[] weights = new double[27];
         long province, band, offsetBand;
         double reference, upper;
@@ -1694,6 +2307,76 @@ public final class LayeredGeology implements GeologySampler {
             this.c120_10 = mx1 ^ mz0;
             this.c120_01 = mx0 ^ mz1;
             this.c120_11 = mx1 ^ mz1;
+        }
+
+        void ensureSolidNoise() {
+            if (this.solidNoiseReady) return;
+            this.solidNoiseReady = true;
+
+            double mx = this.x / 16.0;
+            double mz = this.z / 16.0;
+            long mgx = (long) Math.floor(mx);
+            long mgz = (long) Math.floor(mz);
+            double mtx = mx - mgx, mtz = mz - mgz;
+            this.smTx = mtx * mtx * (3.0 - 2.0 * mtx);
+            this.smInvTx = 1.0 - this.smTx;
+            this.smTz = mtz * mtz * (3.0 - 2.0 * mtz);
+            this.smInvTz = 1.0 - this.smTz;
+            long mmx0 = mix(mgx), mmx1 = mix(mgx + 1L);
+            long mmz0 = Long.rotateLeft(mix(mgz), 32), mmz1 = Long.rotateLeft(mix(mgz + 1L), 32);
+            this.smC00 = mmx0 ^ mmz0;
+            this.smC10 = mmx1 ^ mmz0;
+            this.smC01 = mmx0 ^ mmz1;
+            this.smC11 = mmx1 ^ mmz1;
+
+            // Rotated 37 deg in XZ to avoid axis-aligned grid artifacts against the macro octave.
+            double ex = (0.8 * this.x - 0.6 * this.z) / 6.0;
+            double ez = (0.6 * this.x + 0.8 * this.z) / 6.0;
+            long egx = (long) Math.floor(ex);
+            long egz = (long) Math.floor(ez);
+            double etx = ex - egx, etz = ez - egz;
+            this.seTx = etx * etx * (3.0 - 2.0 * etx);
+            this.seInvTx = 1.0 - this.seTx;
+            this.seTz = etz * etz * (3.0 - 2.0 * etz);
+            this.seInvTz = 1.0 - this.seTz;
+            long emx0 = mix(egx), emx1 = mix(egx + 1L);
+            long emz0 = Long.rotateLeft(mix(egz), 32), emz1 = Long.rotateLeft(mix(egz + 1L), 32);
+            this.seC00 = emx0 ^ emz0;
+            this.seC10 = emx1 ^ emz0;
+            this.seC01 = emx0 ^ emz1;
+            this.seC11 = emx1 ^ emz1;
+
+            // Rotated -53 deg in XZ for natural rocky edge breakup.
+            double fx = (0.6 * this.x + 0.8 * this.z) / 3.0;
+            double fz = (-0.8 * this.x + 0.6 * this.z) / 3.0;
+            long fgx = (long) Math.floor(fx);
+            long fgz = (long) Math.floor(fz);
+            double ftx = fx - fgx, ftz = fz - fgz;
+            this.sfTx = ftx * ftx * (3.0 - 2.0 * ftx);
+            this.sfInvTx = 1.0 - this.sfTx;
+            this.sfTz = ftz * ftz * (3.0 - 2.0 * ftz);
+            this.sfInvTz = 1.0 - this.sfTz;
+            long fmx0 = mix(fgx), fmx1 = mix(fgx + 1L);
+            long fmz0 = Long.rotateLeft(mix(fgz), 32), fmz1 = Long.rotateLeft(mix(fgz + 1L), 32);
+            this.sfC00 = fmx0 ^ fmz0;
+            this.sfC10 = fmx1 ^ fmz0;
+            this.sfC01 = fmx0 ^ fmz1;
+            this.sfC11 = fmx1 ^ fmz1;
+        }
+
+        double evalMacroPlane(long seed) {
+            return evalGridNoise(seed, this.smC00, this.smC10, this.smC01, this.smC11,
+                this.smTx, this.smInvTx, this.smTz, this.smInvTz);
+        }
+
+        double evalMesoPlane(long seed) {
+            return evalGridNoise(seed, this.seC00, this.seC10, this.seC01, this.seC11,
+                this.seTx, this.seInvTx, this.seTz, this.seInvTz);
+        }
+
+        double evalFinePlane(long seed) {
+            return evalGridNoise(seed, this.sfC00, this.sfC10, this.sfC01, this.sfC11,
+                this.sfTx, this.sfInvTx, this.sfTz, this.sfInvTz);
         }
 
         private static double evalGridNoise(
