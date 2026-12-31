@@ -21,6 +21,18 @@ public final class LayeredGeology implements GeologySampler {
     private static final double TAPER_HALF = 0.10;
     private static final int DARK_PALETTE = 3;
     private static final long COVER_SALT = 0x6a09e667f3bcc909L;
+    private static final double[] SOLID_SMOOTH_14 = buildSmoothLut(14);
+    private static final double[] SOLID_SMOOTH_6 = buildSmoothLut(6);
+    private static final double[] SOLID_SMOOTH_3 = buildSmoothLut(3);
+
+    private static double[] buildSmoothLut(int period) {
+        double[] lut = new double[period];
+        for (int i = 0; i < period; i++) {
+            double t = i / (double) period;
+            lut[i] = t * t * (3.0 - 2.0 * t);
+        }
+        return lut;
+    }
     private static final RockType[][] PALETTES = {
         {RockType.STONE, RockType.ANDESITE, RockType.TUFF},
         {RockType.DIORITE, RockType.CALCITE},
@@ -244,10 +256,24 @@ public final class LayeredGeology implements GeologySampler {
         throw new IllegalStateException("No geological bed at elevation " + y);
     }
 
+    WorkerState worker() {
+        return this.cache.get();
+    }
+
+    ColumnCache prepareColumn(WorkerState worker, int x, int z, float cliffExposure, float mesaWeight) {
+        float clampedMesa = mesaWeight <= 0.0F ? 0.0F : (mesaWeight >= 1.0F ? 1.0F : mesaWeight);
+        ColumnCache cache = this.column(worker, x, z, clampedMesa);
+        if (cache.cliffExposure != cliffExposure) {
+            cache.cliffExposure = cliffExposure;
+            cache.band = Long.MIN_VALUE;
+            cache.rock = null;
+        }
+        return cache;
+    }
+
     /**
      * Zero-allocation top-down band sweep appending descending spans to {@code out} for
-     * {@code [bottomY..topY]}. Bit-for-bit identical to calling {@link #sample} per Y
-     * with world translation {@code localY + displacement}.
+     * {@code [bottomY..topY]}. Bit-for-bit identical to calling {@link #sample} per Y.
      */
     void fillLayeredSpan(
             int x,
@@ -264,32 +290,108 @@ public final class LayeredGeology implements GeologySampler {
         if (topY < bottomY) {
             return;
         }
-        float clampedMesa = mesaWeight <= 0.0F ? 0.0F : (mesaWeight >= 1.0F ? 1.0F : mesaWeight);
         WorkerState worker = this.cache.get();
-        ColumnCache cache = this.column(worker, x, z, clampedMesa);
-        if (cache.cliffExposure != cliffExposure) {
-            cache.cliffExposure = cliffExposure;
-            cache.band = Long.MIN_VALUE;
-            cache.rock = null;
+        ColumnCache cache = this.prepareColumn(worker, x, z, cliffExposure, mesaWeight);
+        this.fillLayeredSpanPrepared(
+            worker, cache, topY, bottomY, null,
+            cliffExposure, oreCompatibleOnly, fallbackState, out
+        );
+    }
+
+    void fillLayeredSpanPrepared(
+            WorkerState worker,
+            ColumnCache cache,
+            int topY,
+            int bottomY,
+            @Nullable StructuredGeology.Column drape,
+            float cliffExposure,
+            boolean oreCompatibleOnly,
+            @Nullable BlockState fallbackState,
+            ColumnSpans out
+    ) {
+        if (topY < bottomY) {
+            return;
         }
         if (this.stratigraphy != Stratigraphy.LEGACY) {
             if (cache.provinceCount == 1) {
                 this.fillLayeredSpanSingleProvince(
-                    worker, cache, topY, bottomY, displacement,
+                    worker, cache, topY, bottomY, drape,
                     cliffExposure, oreCompatibleOnly, fallbackState, out
                 );
                 return;
             }
             this.fillLayeredSpanMultiProvince(
-                worker, cache, topY, bottomY, displacement,
+                worker, cache, topY, bottomY, drape,
                 cliffExposure, oreCompatibleOnly, fallbackState, out
             );
             return;
         }
         this.fillLayeredSpanLegacy(
-            worker, cache, topY, bottomY, displacement,
+            worker, cache, topY, bottomY, drape,
             oreCompatibleOnly, fallbackState, out
         );
+    }
+
+    static final class BedBounds {
+        long band;
+        int index;
+        double worldLower;
+        double worldUpper;
+    }
+
+    void findDrapedBedBounds(
+            WorkerState worker,
+            ColumnCache cache,
+            StructuredGeology.Column drape,
+            int worldY,
+            boolean oreCompatibleOnly,
+            BedBounds out
+    ) {
+        double localY = drape.worldToCoverLocalProbe(worldY);
+        long band = this.bandAt(cache, localY);
+        double base = cache.reference + band * this.bandHeight;
+        while (drape.coverLocalToWorld(base) > (double) worldY) {
+            band--;
+            base = cache.reference + band * this.bandHeight;
+        }
+        double[] offsets;
+        if (this.stratigraphy == Stratigraphy.LEGACY) {
+            if (cache.offsetBand != band) {
+                this.prepareOffsetsOnly(cache, band);
+            }
+            offsets = cache.offsets;
+        } else if (cache.provinceCount == 1) {
+            SeamBandInfo seam = worker.seamBand(band, this.seed, this.regionalBeds, this.layers.contrastFrequency());
+            BandTemplate tpl = worker.bandTemplate(this, seam, cache.provinces[0], cache.sequences[0], band, oreCompatibleOnly);
+            offsets = tpl.offsets;
+        } else {
+            SeamBandInfo seam = worker.seamBand(band, this.seed, this.regionalBeds, this.layers.contrastFrequency());
+            offsets = worker.scratchOffsets;
+            offsets[0] = 0.0;
+            offsets[BED_COUNT] = this.bandHeight;
+            this.prepareMultiBandTemplates(worker, cache, seam, band, cache.provinceCount, oreCompatibleOnly,
+                worker.scratchTemplates, offsets);
+        }
+        int bed = BED_COUNT - 1;
+        while (bed > 0 && (localY < base + offsets[bed] || drape.coverLocalToWorld(base + offsets[bed]) > (double) worldY)) {
+            bed--;
+        }
+        double localLower = base + offsets[bed];
+        double localUpper = bed == BED_COUNT - 1
+            ? cache.reference + (band + 1.0) * this.bandHeight
+            : base + offsets[bed + 1];
+        out.band = band;
+        out.index = bed;
+        out.worldLower = drape.coverLocalToWorld(localLower);
+        out.worldUpper = drape.coverLocalToWorld(localUpper);
+    }
+
+    private static double toLocalProbe(int wy, @Nullable StructuredGeology.Column drape) {
+        return drape == null ? (double) wy : drape.worldToCoverLocalProbe(wy);
+    }
+
+    private static double toWorld(double localY, @Nullable StructuredGeology.Column drape) {
+        return drape == null ? localY : drape.coverLocalToWorld(localY);
     }
 
     private void fillLayeredSpanLegacy(
@@ -297,20 +399,17 @@ public final class LayeredGeology implements GeologySampler {
             ColumnCache cache,
             int topY,
             int bottomY,
-            double displacement,
+            @Nullable StructuredGeology.Column drape,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
             ColumnSpans out
     ) {
-        boolean shifted = displacement != 0.0;
         int curY = topY;
         while (curY >= bottomY) {
-            double localTop = shifted
-                ? Math.nextUp(Math.nextUp((double) curY) - displacement)
-                : (double) curY;
+            double localTop = toLocalProbe(curY, drape);
             long band = this.bandAt(cache, localTop);
             double base = cache.reference + band * this.bandHeight;
-            if (base + displacement > (double) curY) {
+            while (toWorld(base, drape) > (double) curY) {
                 band--;
                 base = cache.reference + band * this.bandHeight;
             }
@@ -320,7 +419,7 @@ public final class LayeredGeology implements GeologySampler {
             double[] offsets = cache.offsets;
             for (int bed = BED_COUNT - 1; bed >= 0 && curY >= bottomY; bed--) {
                 double bedLower = base + offsets[bed];
-                if (bedLower + displacement > (double) curY) {
+                if (toWorld(bedLower, drape) > (double) curY) {
                     continue;
                 }
                 boolean isGravelBed = bed == cache.gravelBed;
@@ -339,7 +438,7 @@ public final class LayeredGeology implements GeologySampler {
                 BlockState accentMat = hasAccent
                     ? resolveState(accentType, isGravelBed ? null : cache.contrastBlocks[bed], oreCompatibleOnly, fallbackState) : null;
                 curY = writeBedSubLayers(
-                    curY, bottomY, displacement, bedLower, accTop, hostLower,
+                    curY, bottomY, drape, bedLower, accTop, hostLower,
                     hostMat, lensMat, accentMat, out
                 );
             }
@@ -355,7 +454,7 @@ public final class LayeredGeology implements GeologySampler {
             ColumnCache cache,
             int topY,
             int bottomY,
-            double displacement,
+            @Nullable StructuredGeology.Column drape,
             float cliffExposure,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
@@ -364,26 +463,23 @@ public final class LayeredGeology implements GeologySampler {
         long province = cache.provinces[0];
         RegionalSequence sequence = cache.sequences[0];
         if (sequence.isSolid()) {
-            this.fillSolidSpan(cache, province, sequence, topY, bottomY, displacement, oreCompatibleOnly, fallbackState, out);
+            this.fillSolidSpan(worker, cache, province, sequence, topY, bottomY, drape, oreCompatibleOnly, fallbackState, out);
             return;
         }
-        boolean shifted = displacement != 0.0;
         BlockState gravelState = resolveState(RockType.GRAVEL, null, oreCompatibleOnly, fallbackState);
         int curY = topY;
         while (curY >= bottomY) {
-            double localTop = shifted
-                ? Math.nextUp(Math.nextUp((double) curY) - displacement)
-                : (double) curY;
+            double localTop = toLocalProbe(curY, drape);
             long band = this.bandAt(cache, localTop);
             double base = cache.reference + band * this.bandHeight;
-            if (base + displacement > (double) curY) {
+            while (toWorld(base, drape) > (double) curY) {
                 band--;
                 base = cache.reference + band * this.bandHeight;
             }
             SeamBandInfo seam = worker.seamBand(band, this.seed, this.regionalBeds, this.layers.contrastFrequency());
             BandTemplate tpl = worker.bandTemplate(this, seam, province, sequence, band, oreCompatibleOnly);
             curY = this.fillBandSingle(
-                cache, seam, tpl, base, curY, bottomY, displacement,
+                cache, seam, tpl, base, curY, bottomY, drape,
                 cliffExposure, fallbackState, gravelState, out
             );
         }
@@ -396,7 +492,7 @@ public final class LayeredGeology implements GeologySampler {
             double base,
             int curY,
             int bottomY,
-            double displacement,
+            @Nullable StructuredGeology.Column drape,
             float cliffExposure,
             @Nullable BlockState fallbackState,
             @Nullable BlockState gravelState,
@@ -411,7 +507,7 @@ public final class LayeredGeology implements GeologySampler {
         double seamNoise = Double.NaN;
         for (int bed = BED_COUNT - 1; bed >= 0 && curY >= bottomY; bed--) {
             double bedLower = base + offsets[bed];
-            if (bedLower + displacement > (double) curY) {
+            if (toWorld(bedLower, drape) > (double) curY) {
                 continue;
             }
             double bedHeight = offsets[bed + 1] - offsets[bed];
@@ -438,7 +534,7 @@ public final class LayeredGeology implements GeologySampler {
             }
             BlockState hostMat = tpl.hostState(bed, fallbackState);
             curY = writeBedSubLayers(
-                curY, bottomY, displacement, bedLower, accTop,
+                curY, bottomY, drape, bedLower, accTop,
                 lensMat != null ? accTop + lensThick : accTop,
                 hostMat, lensMat, accentMat != null && accentThick > 1e-5 ? accentMat : null,
                 out
@@ -457,14 +553,13 @@ public final class LayeredGeology implements GeologySampler {
             ColumnCache cache,
             int topY,
             int bottomY,
-            double displacement,
+            @Nullable StructuredGeology.Column drape,
             float cliffExposure,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
             ColumnSpans out
     ) {
         int pCount = cache.provinceCount;
-        boolean shifted = displacement != 0.0;
         BlockState gravelState = resolveState(RockType.GRAVEL, null, oreCompatibleOnly, fallbackState);
         cache.ensureNoise24();
         BandTemplate[] tpls = worker.scratchTemplates;
@@ -473,19 +568,17 @@ public final class LayeredGeology implements GeologySampler {
         offsets[BED_COUNT] = this.bandHeight;
         int curY = topY;
         while (curY >= bottomY) {
-            double localTop = shifted
-                ? Math.nextUp(Math.nextUp((double) curY) - displacement)
-                : (double) curY;
+            double localTop = toLocalProbe(curY, drape);
             long band = this.bandAt(cache, localTop);
             double base = cache.reference + band * this.bandHeight;
-            if (base + displacement > (double) curY) {
+            while (toWorld(base, drape) > (double) curY) {
                 band--;
                 base = cache.reference + band * this.bandHeight;
             }
             SeamBandInfo seam = worker.seamBand(band, this.seed, this.regionalBeds, this.layers.contrastFrequency());
             this.prepareMultiBandTemplates(worker, cache, seam, band, pCount, oreCompatibleOnly, tpls, offsets);
             curY = this.fillBandMulti(
-                worker, cache, seam, tpls, offsets, base, curY, bottomY, displacement,
+                worker, cache, seam, tpls, offsets, base, curY, bottomY, drape,
                 cliffExposure, fallbackState, gravelState, out
             );
         }
@@ -540,7 +633,7 @@ public final class LayeredGeology implements GeologySampler {
             double base,
             int curY,
             int bottomY,
-            double displacement,
+            @Nullable StructuredGeology.Column drape,
             float cliffExposure,
             @Nullable BlockState fallbackState,
             @Nullable BlockState gravelState,
@@ -561,7 +654,7 @@ public final class LayeredGeology implements GeologySampler {
         int computedMask = 0;
         for (int bed = BED_COUNT - 1; bed >= 0 && curY >= bottomY; bed--) {
             double bedLower = base + offsets[bed];
-            if (bedLower + displacement > (double) curY) {
+            if (toWorld(bedLower, drape) > (double) curY) {
                 continue;
             }
             computeBedTaper(cache, seam, band, bed, taper);
@@ -576,13 +669,13 @@ public final class LayeredGeology implements GeologySampler {
                 double cHi = mid + half;
                 BandTemplate outerTpl = tpls[taper.outerSite];
                 BandTemplate centerTpl = tpls[taper.centerSite];
-                curY = this.writeTaperOuterSpan(cache, outerTpl, bed, curY, bottomY, displacement, cHi, fallbackState, out);
+                curY = this.writeTaperOuterSpan(worker, cache, outerTpl, bed, curY, bottomY, drape, cHi, fallbackState, out);
                 if (curY < bottomY) break;
                 if (centerTpl.isSolid) {
-                    double wCLo = cLo + displacement;
+                    double wCLo = toWorld(cLo, drape);
                     if (wCLo <= (double) curY) {
                         int yLo = clampWorldLower(wCLo, bottomY, curY);
-                        this.fillSolidSpan(cache, centerTpl.province, centerTpl.sequence, curY, yLo, displacement, centerTpl.oreCompatibleOnly, fallbackState, out);
+                        this.fillSolidSpan(worker, cache, centerTpl.province, centerTpl.sequence, curY, yLo, drape, centerTpl.oreCompatibleOnly, fallbackState, out);
                         curY = yLo - 1;
                     }
                 } else {
@@ -599,21 +692,21 @@ public final class LayeredGeology implements GeologySampler {
                     }
                     double hostLower = cMat != null ? cLo + cThick : cLo;
                     curY = writeBedSubLayers(
-                        curY, bottomY, displacement, cLo, hostLower, hostLower,
+                        curY, bottomY, drape, cLo, hostLower, hostLower,
                         centerTpl.hostState(bed, fallbackState), null, cMat, out
                     );
                 }
                 if (curY < bottomY) break;
-                curY = this.writeTaperOuterSpan(cache, outerTpl, bed, curY, bottomY, displacement, bedLower, fallbackState, out);
+                curY = this.writeTaperOuterSpan(worker, cache, outerTpl, bed, curY, bottomY, drape, bedLower, fallbackState, out);
                 continue;
             }
             int sel = taper.centerSite;
             BandTemplate tpl = tpls[sel];
             if (tpl.isSolid) {
-                double wBedLower = bedLower + displacement;
+                double wBedLower = toWorld(bedLower, drape);
                 if (wBedLower <= (double) curY) {
                     int yLo = clampWorldLower(wBedLower, bottomY, curY);
-                    this.fillSolidSpan(cache, tpl.province, tpl.sequence, curY, yLo, displacement, tpl.oreCompatibleOnly, fallbackState, out);
+                    this.fillSolidSpan(worker, cache, tpl.province, tpl.sequence, curY, yLo, drape, tpl.oreCompatibleOnly, fallbackState, out);
                     curY = yLo - 1;
                 }
                 continue;
@@ -663,7 +756,7 @@ public final class LayeredGeology implements GeologySampler {
             }
             BlockState hostMat = tpl.hostState(bed, fallbackState);
             curY = writeBedSubLayers(
-                curY, bottomY, displacement, bedLower, accTop,
+                curY, bottomY, drape, bedLower, accTop,
                 lensMat != null ? accTop + lensThick : accTop,
                 hostMat, lensMat, accentMat != null && accentThick > 1e-5 ? accentMat : null,
                 out
@@ -702,7 +795,7 @@ public final class LayeredGeology implements GeologySampler {
     private static int writeBedSubLayers(
             int curY,
             int bottomY,
-            double displacement,
+            @Nullable StructuredGeology.Column drape,
             double bedLower,
             double accTop,
             double hostLower,
@@ -711,7 +804,7 @@ public final class LayeredGeology implements GeologySampler {
             @Nullable BlockState accentMat,
             ColumnSpans out
     ) {
-        double wHostLower = hostLower + displacement;
+        double wHostLower = toWorld(hostLower, drape);
         if (wHostLower <= (double) curY) {
             int yLo = clampWorldLower(wHostLower, bottomY, curY);
             out.add(curY, yLo, hostMat);
@@ -719,7 +812,7 @@ public final class LayeredGeology implements GeologySampler {
             if (curY < bottomY) return curY;
         }
         if (lensMat != null) {
-            double wAccTop = accTop + displacement;
+            double wAccTop = toWorld(accTop, drape);
             if (wAccTop <= (double) curY) {
                 int yLo = clampWorldLower(wAccTop, bottomY, curY);
                 out.add(curY, yLo, lensMat);
@@ -728,7 +821,7 @@ public final class LayeredGeology implements GeologySampler {
             }
         }
         if (accentMat != null) {
-            double wBedLower = bedLower + displacement;
+            double wBedLower = toWorld(bedLower, drape);
             if (wBedLower <= (double) curY) {
                 int yLo = clampWorldLower(wBedLower, bottomY, curY);
                 out.add(curY, yLo, accentMat);
@@ -1080,23 +1173,24 @@ public final class LayeredGeology implements GeologySampler {
     }
 
     private int writeTaperOuterSpan(
+            WorkerState worker,
             ColumnCache cache,
             BandTemplate outerTpl,
             int bed,
             int curY,
             int bottomY,
-            double displacement,
+            @Nullable StructuredGeology.Column drape,
             double lower,
             @Nullable BlockState fallbackState,
             ColumnSpans out
     ) {
-        double wLower = lower + displacement;
+        double wLower = toWorld(lower, drape);
         if (wLower > (double) curY) {
             return curY;
         }
         int yLo = clampWorldLower(wLower, bottomY, curY);
         if (outerTpl.isSolid) {
-            this.fillSolidSpan(cache, outerTpl.province, outerTpl.sequence, curY, yLo, displacement,
+            this.fillSolidSpan(worker, cache, outerTpl.province, outerTpl.sequence, curY, yLo, drape,
                 outerTpl.oreCompatibleOnly, fallbackState, out);
         } else {
             out.add(curY, yLo, outerTpl.hostState(bed, fallbackState));
@@ -1499,52 +1593,48 @@ public final class LayeredGeology implements GeologySampler {
                                      int localFloorY, double lowerBoundaryY) {
         SolidPalette sp = this.solidPalettes[sequence.ordinal()];
         cache.ensureSolidNoise();
+        WorkerState worker = this.cache.get();
+        SolidPlaneCache macroCache = worker.solidMacroCache;
+        SolidPlaneCache mesoCache = worker.solidMesoCache;
+        SolidPlaneCache fineCache = worker.solidFineCache;
         long s = mix(this.seed ^ province ^ 0x9e3779b97f4a7c15L);
         long sM1 = s + 101L, sM2 = s + 211L;
         long sE1 = s + 307L, sE2 = s + 409L;
         long sF1 = s + 521L, sF2 = s + 641L;
 
-        double nym = localFloorY / 14.0;
-        long gym = (long) Math.floor(nym);
-        double tym = nym - gym;
-        tym = tym * tym * (3.0 - 2.0 * tym);
-        double invTym = 1.0 - tym;
-        long ymm0 = Long.rotateLeft(mix(gym), 17);
-        long ymm1 = Long.rotateLeft(mix(gym + 1L), 17);
-        double macro1 = cache.evalMacroPlane(sM1 ^ ymm0) * invTym + cache.evalMacroPlane(sM1 ^ ymm1) * tym;
-        double macro2 = cache.evalMacroPlane(sM2 ^ ymm0) * invTym + cache.evalMacroPlane(sM2 ^ ymm1) * tym;
+        long gym = Math.floorDiv(localFloorY, 14);
+        double tym = SOLID_SMOOTH_14[Math.floorMod(localFloorY, 14)];
+        double m1Lo = macroCache.evalMacro(cache, sM1, gym);
+        double macro1 = m1Lo + (macroCache.evalMacro(cache, sM1, gym + 1L) - m1Lo) * tym;
+        double m2Lo = macroCache.evalMacro(cache, sM2, gym);
+        double macro2 = m2Lo + (macroCache.evalMacro(cache, sM2, gym + 1L) - m2Lo) * tym;
 
-        double nye = localFloorY / 6.0;
-        long gye = (long) Math.floor(nye);
-        double tye = nye - gye;
-        tye = tye * tye * (3.0 - 2.0 * tye);
-        double invTye = 1.0 - tye;
-        long yme0 = Long.rotateLeft(mix(gye), 17);
-        long yme1 = Long.rotateLeft(mix(gye + 1L), 17);
-        double meso1 = cache.evalMesoPlane(sE1 ^ yme0) * invTye + cache.evalMesoPlane(sE1 ^ yme1) * tye;
-        double meso2 = cache.evalMesoPlane(sE2 ^ yme0) * invTye + cache.evalMesoPlane(sE2 ^ yme1) * tye;
+        long gye = Math.floorDiv(localFloorY, 6);
+        double tye = SOLID_SMOOTH_6[Math.floorMod(localFloorY, 6)];
+        double e1Lo = mesoCache.evalMeso(cache, sE1, gye);
+        double meso1 = e1Lo + (mesoCache.evalMeso(cache, sE1, gye + 1L) - e1Lo) * tye;
+        double e2Lo = mesoCache.evalMeso(cache, sE2, gye);
+        double meso2 = e2Lo + (mesoCache.evalMeso(cache, sE2, gye + 1L) - e2Lo) * tye;
 
-        double nyf = localFloorY / 3.0;
-        long gyf = (long) Math.floor(nyf);
-        double tyf = nyf - gyf;
-        tyf = tyf * tyf * (3.0 - 2.0 * tyf);
-        double invTyf = 1.0 - tyf;
-        long ymf0 = Long.rotateLeft(mix(gyf), 17);
-        long ymf1 = Long.rotateLeft(mix(gyf + 1L), 17);
-        double fine1 = cache.evalFinePlane(sF1 ^ ymf0) * invTyf + cache.evalFinePlane(sF1 ^ ymf1) * tyf;
-        double fine2 = cache.evalFinePlane(sF2 ^ ymf0) * invTyf + cache.evalFinePlane(sF2 ^ ymf1) * tyf;
+        long gyf = Math.floorDiv(localFloorY, 3);
+        double tyf = SOLID_SMOOTH_3[Math.floorMod(localFloorY, 3)];
+        double f1Lo = fineCache.evalFine(cache, sF1, gyf);
+        double fine1 = f1Lo + (fineCache.evalFine(cache, sF1, gyf + 1L) - f1Lo) * tyf;
+        double f2Lo = fineCache.evalFine(cache, sF2, gyf);
+        double fine2 = f2Lo + (fineCache.evalFine(cache, sF2, gyf + 1L) - f2Lo) * tyf;
 
         int slot = selectSolidSlot(sp, macro1, macro2, meso1, meso2, fine1, fine2);
         return new RockSample(sp.types[slot], lowerBoundaryY, sp.blocks[slot]);
     }
 
     private void fillSolidSpan(
+            WorkerState worker,
             ColumnCache cache,
             long province,
             RegionalSequence sequence,
             int topY,
             int bottomY,
-            double displacement,
+            @Nullable StructuredGeology.Column drape,
             boolean oreCompatibleOnly,
             @Nullable BlockState fallbackState,
             ColumnSpans out
@@ -1553,104 +1643,334 @@ public final class LayeredGeology implements GeologySampler {
         SolidPalette sp = this.solidPalettes[sequence.ordinal()];
         BlockState[] states = sp.states(oreCompatibleOnly);
         cache.ensureSolidNoise();
+        SolidPlaneCache macroCache = worker.solidMacroCache;
+        SolidPlaneCache mesoCache = worker.solidMesoCache;
+        SolidPlaneCache fineCache = worker.solidFineCache;
         long s = mix(this.seed ^ province ^ 0x9e3779b97f4a7c15L);
         long sM1 = s + 101L, sM2 = s + 211L;
         long sE1 = s + 307L, sE2 = s + 409L;
         long sF1 = s + 521L, sF2 = s + 641L;
-        boolean shifted = displacement != 0.0;
+        boolean shifted = drape != null;
+        boolean hasContrast = sp.contrastCount > 0;
+        boolean hasSecondary = sp.secondaryCount > 0;
+        final double eps = 1e-9;
 
-        long curGym = Long.MIN_VALUE;
-        double pm1Lo = 0, pm1Hi = 0, pm2Lo = 0, pm2Hi = 0;
-        long curGye = Long.MIN_VALUE;
-        double pe1Lo = 0, pe1Hi = 0, pe2Lo = 0, pe2Hi = 0;
-        long curGyf = Long.MIN_VALUE;
-        double pf1Lo = 0, pf1Hi = 0, pf2Lo = 0, pf2Hi = 0;
+        long m1Gy = Long.MIN_VALUE;
+        double m1Lo = 0, m1Hi = 0;
+        long m2Gy = Long.MIN_VALUE;
+        double m2Lo = 0, m2Hi = 0;
+        long e1Gy = Long.MIN_VALUE;
+        double e1Lo = 0, e1Hi = 0;
+        long e2Gy = Long.MIN_VALUE;
+        double e2Lo = 0, e2Hi = 0;
+        long f1Gy = Long.MIN_VALUE;
+        double f1Lo = 0, f1Hi = 0;
+        long f2Gy = Long.MIN_VALUE;
+        double f2Lo = 0, f2Hi = 0;
+
+        long gym = 0, gye = 0, gyf = 0;
+        int remM = 0, remE = 0, remF = 0;
+        if (!shifted) {
+            gym = Math.floorDiv(topY, 14);
+            remM = Math.floorMod(topY, 14);
+            gye = Math.floorDiv(topY, 6);
+            remE = Math.floorMod(topY, 6);
+            gyf = Math.floorDiv(topY, 3);
+            remF = Math.floorMod(topY, 3);
+        }
+
+        int runTop = topY;
+        BlockState runMat = null;
+        boolean runOpen = false;
 
         for (int wy = topY; wy >= bottomY; wy--) {
-            double localTop = shifted ? Math.nextUp(Math.nextUp((double) wy) - displacement) : (double) wy;
-            int localFloorY = (int) Math.floor(localTop);
-            if (shifted && (double) localFloorY + displacement > (double) wy) {
-                localFloorY--;
-            }
-
-            double nym = localFloorY / 14.0;
-            long gym = (long) Math.floor(nym);
-            if (gym != curGym) {
-                if (gym == curGym - 1L) {
-                    pm1Hi = pm1Lo;
-                    pm2Hi = pm2Lo;
-                    long ymm0 = Long.rotateLeft(mix(gym), 17);
-                    pm1Lo = cache.evalMacroPlane(sM1 ^ ymm0);
-                    pm2Lo = cache.evalMacroPlane(sM2 ^ ymm0);
-                } else {
-                    long ymm0 = Long.rotateLeft(mix(gym), 17);
-                    long ymm1 = Long.rotateLeft(mix(gym + 1L), 17);
-                    pm1Lo = cache.evalMacroPlane(sM1 ^ ymm0);
-                    pm1Hi = cache.evalMacroPlane(sM1 ^ ymm1);
-                    pm2Lo = cache.evalMacroPlane(sM2 ^ ymm0);
-                    pm2Hi = cache.evalMacroPlane(sM2 ^ ymm1);
+            if (shifted) {
+                double localTop = drape.worldToCoverLocalProbe(wy);
+                int localFloorY = (int) Math.floor(localTop);
+                while (drape.coverLocalToWorld(localFloorY) > (double) wy) {
+                    localFloorY--;
                 }
-                curGym = gym;
+                gym = Math.floorDiv(localFloorY, 14);
+                remM = Math.floorMod(localFloorY, 14);
+                gye = Math.floorDiv(localFloorY, 6);
+                remE = Math.floorMod(localFloorY, 6);
+                gyf = Math.floorDiv(localFloorY, 3);
+                remF = Math.floorMod(localFloorY, 3);
             }
-            double tym = nym - gym;
-            tym = tym * tym * (3.0 - 2.0 * tym);
-            double invTym = 1.0 - tym;
-            double macro1 = pm1Lo * invTym + pm1Hi * tym;
-            double macro2 = pm2Lo * invTym + pm2Hi * tym;
 
-            double nye = localFloorY / 6.0;
-            long gye = (long) Math.floor(nye);
-            if (gye != curGye) {
-                if (gye == curGye - 1L) {
-                    pe1Hi = pe1Lo;
-                    pe2Hi = pe2Lo;
-                    long yme0 = Long.rotateLeft(mix(gye), 17);
-                    pe1Lo = cache.evalMesoPlane(sE1 ^ yme0);
-                    pe2Lo = cache.evalMesoPlane(sE2 ^ yme0);
-                } else {
-                    long yme0 = Long.rotateLeft(mix(gye), 17);
-                    long yme1 = Long.rotateLeft(mix(gye + 1L), 17);
-                    pe1Lo = cache.evalMesoPlane(sE1 ^ yme0);
-                    pe1Hi = cache.evalMesoPlane(sE1 ^ yme1);
-                    pe2Lo = cache.evalMesoPlane(sE2 ^ yme0);
-                    pe2Hi = cache.evalMesoPlane(sE2 ^ yme1);
+            double tym = SOLID_SMOOTH_14[remM];
+            double tye = SOLID_SMOOTH_6[remE];
+            double tyf = SOLID_SMOOTH_3[remF];
+
+            boolean haveM1 = false, haveE1 = false, haveF1 = false;
+            boolean haveM2 = false, haveE2 = false, haveF2 = false;
+            double macro1 = 0, meso1 = 0, fine1 = 0;
+            double macro2 = 0, meso2 = 0, fine2 = 0;
+
+            int slot = -1;
+            if (hasContrast) {
+                if (gye != e2Gy) {
+                    if (gye == e2Gy - 1L) {
+                        e2Hi = e2Lo;
+                        e2Lo = mesoCache.evalMeso(cache, sE2, gye);
+                    } else {
+                        e2Lo = mesoCache.evalMeso(cache, sE2, gye);
+                        e2Hi = mesoCache.evalMeso(cache, sE2, gye + 1L);
+                    }
+                    e2Gy = gye;
                 }
-                curGye = gye;
-            }
-            double tye = nye - gye;
-            tye = tye * tye * (3.0 - 2.0 * tye);
-            double invTye = 1.0 - tye;
-            double meso1 = pe1Lo * invTye + pe1Hi * tye;
-            double meso2 = pe2Lo * invTye + pe2Hi * tye;
-
-            double nyf = localFloorY / 3.0;
-            long gyf = (long) Math.floor(nyf);
-            if (gyf != curGyf) {
-                if (gyf == curGyf - 1L) {
-                    pf1Hi = pf1Lo;
-                    pf2Hi = pf2Lo;
-                    long ymf0 = Long.rotateLeft(mix(gyf), 17);
-                    pf1Lo = cache.evalFinePlane(sF1 ^ ymf0);
-                    pf2Lo = cache.evalFinePlane(sF2 ^ ymf0);
-                } else {
-                    long ymf0 = Long.rotateLeft(mix(gyf), 17);
-                    long ymf1 = Long.rotateLeft(mix(gyf + 1L), 17);
-                    pf1Lo = cache.evalFinePlane(sF1 ^ ymf0);
-                    pf1Hi = cache.evalFinePlane(sF1 ^ ymf1);
-                    pf2Lo = cache.evalFinePlane(sF2 ^ ymf0);
-                    pf2Hi = cache.evalFinePlane(sF2 ^ ymf1);
+                meso2 = e2Lo + (e2Hi - e2Lo) * tye;
+                haveE2 = true;
+                if (0.58 * meso2 > -0.10 - eps) {
+                    if (gyf != f1Gy) {
+                        if (gyf == f1Gy - 1L) {
+                            f1Hi = f1Lo;
+                            f1Lo = fineCache.evalFine(cache, sF1, gyf);
+                        } else {
+                            f1Lo = fineCache.evalFine(cache, sF1, gyf);
+                            f1Hi = fineCache.evalFine(cache, sF1, gyf + 1L);
+                        }
+                        f1Gy = gyf;
+                    }
+                    fine1 = f1Lo + (f1Hi - f1Lo) * tyf;
+                    haveF1 = true;
+                    if (gyf != f2Gy) {
+                        if (gyf == f2Gy - 1L) {
+                            f2Hi = f2Lo;
+                            f2Lo = fineCache.evalFine(cache, sF2, gyf);
+                        } else {
+                            f2Lo = fineCache.evalFine(cache, sF2, gyf);
+                            f2Hi = fineCache.evalFine(cache, sF2, gyf + 1L);
+                        }
+                        f2Gy = gyf;
+                    }
+                    fine2 = f2Lo + (f2Hi - f2Lo) * tyf;
+                    haveF2 = true;
+                    if (0.58 * meso2 - 0.28 * fine1 + 0.14 * fine2 > 0.32) {
+                        if (sp.contrastCount == 1) {
+                            slot = sp.contrastOffset;
+                        } else {
+                            if (gym != m1Gy) {
+                                if (gym == m1Gy - 1L) {
+                                    m1Hi = m1Lo;
+                                    m1Lo = macroCache.evalMacro(cache, sM1, gym);
+                                } else {
+                                    m1Lo = macroCache.evalMacro(cache, sM1, gym);
+                                    m1Hi = macroCache.evalMacro(cache, sM1, gym + 1L);
+                                }
+                                m1Gy = gym;
+                            }
+                            macro1 = m1Lo + (m1Hi - m1Lo) * tym;
+                            if (gye != e1Gy) {
+                                if (gye == e1Gy - 1L) {
+                                    e1Hi = e1Lo;
+                                    e1Lo = mesoCache.evalMeso(cache, sE1, gye);
+                                } else {
+                                    e1Lo = mesoCache.evalMeso(cache, sE1, gye);
+                                    e1Hi = mesoCache.evalMeso(cache, sE1, gye + 1L);
+                                }
+                                e1Gy = gye;
+                            }
+                            meso1 = e1Lo + (e1Hi - e1Lo) * tye;
+                            double roleField = 0.52 * macro1 + 0.34 * meso1 + 0.14 * fine1;
+                            slot = sp.contrastOffset + pickSolidIndex(sp.contrastCount, roleField);
+                        }
+                    }
                 }
-                curGyf = gyf;
             }
-            double tyf = nyf - gyf;
-            tyf = tyf * tyf * (3.0 - 2.0 * tyf);
-            double invTyf = 1.0 - tyf;
-            double fine1 = pf1Lo * invTyf + pf1Hi * tyf;
-            double fine2 = pf2Lo * invTyf + pf2Hi * tyf;
 
-            int slot = selectSolidSlot(sp, macro1, macro2, meso1, meso2, fine1, fine2);
+            if (slot < 0) {
+                boolean isSecondary = false;
+                if (hasSecondary) {
+                    if (!haveM1) {
+                        if (gym != m1Gy) {
+                            if (gym == m1Gy - 1L) {
+                                m1Hi = m1Lo;
+                                m1Lo = macroCache.evalMacro(cache, sM1, gym);
+                            } else {
+                                m1Lo = macroCache.evalMacro(cache, sM1, gym);
+                                m1Hi = macroCache.evalMacro(cache, sM1, gym + 1L);
+                            }
+                            m1Gy = gym;
+                        }
+                        macro1 = m1Lo + (m1Hi - m1Lo) * tym;
+                        haveM1 = true;
+                    }
+                    double m1Part = 0.52 * macro1;
+                    if (m1Part >= 0.39 + eps) {
+                        isSecondary = false;
+                    } else if (m1Part < -0.57 - eps) {
+                        isSecondary = true;
+                    } else {
+                        if (!haveE1) {
+                            if (gye != e1Gy) {
+                                if (gye == e1Gy - 1L) {
+                                    e1Hi = e1Lo;
+                                    e1Lo = mesoCache.evalMeso(cache, sE1, gye);
+                                } else {
+                                    e1Lo = mesoCache.evalMeso(cache, sE1, gye);
+                                    e1Hi = mesoCache.evalMeso(cache, sE1, gye + 1L);
+                                }
+                                e1Gy = gye;
+                            }
+                            meso1 = e1Lo + (e1Hi - e1Lo) * tye;
+                            haveE1 = true;
+                        }
+                        double me1Part = m1Part + 0.34 * meso1;
+                        if (me1Part >= 0.05 + eps) {
+                            isSecondary = false;
+                        } else if (me1Part < -0.23 - eps) {
+                            isSecondary = true;
+                        } else {
+                            if (!haveF1) {
+                                if (gyf != f1Gy) {
+                                    if (gyf == f1Gy - 1L) {
+                                        f1Hi = f1Lo;
+                                        f1Lo = fineCache.evalFine(cache, sF1, gyf);
+                                    } else {
+                                        f1Lo = fineCache.evalFine(cache, sF1, gyf);
+                                        f1Hi = fineCache.evalFine(cache, sF1, gyf + 1L);
+                                    }
+                                    f1Gy = gyf;
+                                }
+                                fine1 = f1Lo + (f1Hi - f1Lo) * tyf;
+                                haveF1 = true;
+                            }
+                            isSecondary = (me1Part + 0.14 * fine1) < -0.09;
+                        }
+                    }
+                }
+
+                int offset = isSecondary ? sp.secondaryOffset : 0;
+                int count = isSecondary ? sp.secondaryCount : sp.primaryCount;
+                if (count <= 1) {
+                    slot = offset;
+                } else {
+                    if (!haveM2) {
+                        if (gym != m2Gy) {
+                            if (gym == m2Gy - 1L) {
+                                m2Hi = m2Lo;
+                                m2Lo = macroCache.evalMacro(cache, sM2, gym);
+                            } else {
+                                m2Lo = macroCache.evalMacro(cache, sM2, gym);
+                                m2Hi = macroCache.evalMacro(cache, sM2, gym + 1L);
+                            }
+                            m2Gy = gym;
+                        }
+                        macro2 = m2Lo + (m2Hi - m2Lo) * tym;
+                        haveM2 = true;
+                    }
+                    double m2Part = 0.55 * macro2;
+                    if (count == 2) {
+                        if (m2Part >= 0.45 + eps) {
+                            slot = offset + 1;
+                        } else if (m2Part < -0.45 - eps) {
+                            slot = offset;
+                        } else {
+                            if (!haveE2) {
+                                if (gye != e2Gy) {
+                                    if (gye == e2Gy - 1L) {
+                                        e2Hi = e2Lo;
+                                        e2Lo = mesoCache.evalMeso(cache, sE2, gye);
+                                    } else {
+                                        e2Lo = mesoCache.evalMeso(cache, sE2, gye);
+                                        e2Hi = mesoCache.evalMeso(cache, sE2, gye + 1L);
+                                    }
+                                    e2Gy = gye;
+                                }
+                                meso2 = e2Lo + (e2Hi - e2Lo) * tye;
+                                haveE2 = true;
+                            }
+                            double me2Part = m2Part + 0.32 * meso2;
+                            if (me2Part >= 0.13 + eps) {
+                                slot = offset + 1;
+                            } else if (me2Part < -0.13 - eps) {
+                                slot = offset;
+                            } else {
+                                if (!haveF2) {
+                                    if (gyf != f2Gy) {
+                                        if (gyf == f2Gy - 1L) {
+                                            f2Hi = f2Lo;
+                                            f2Lo = fineCache.evalFine(cache, sF2, gyf);
+                                        } else {
+                                            f2Lo = fineCache.evalFine(cache, sF2, gyf);
+                                            f2Hi = fineCache.evalFine(cache, sF2, gyf + 1L);
+                                        }
+                                        f2Gy = gyf;
+                                    }
+                                    fine2 = f2Lo + (f2Hi - f2Lo) * tyf;
+                                    haveF2 = true;
+                                }
+                                slot = offset + ((me2Part + 0.13 * fine2) < 0.0 ? 0 : 1);
+                            }
+                        }
+                    } else {
+                        int loM = pickSolidIndex(count, m2Part - 0.45 - eps);
+                        int hiM = pickSolidIndex(count, m2Part + 0.45 + eps);
+                        if (loM == hiM) {
+                            slot = offset + loM;
+                        } else {
+                            if (!haveE2) {
+                                if (gye != e2Gy) {
+                                    if (gye == e2Gy - 1L) {
+                                        e2Hi = e2Lo;
+                                        e2Lo = mesoCache.evalMeso(cache, sE2, gye);
+                                    } else {
+                                        e2Lo = mesoCache.evalMeso(cache, sE2, gye);
+                                        e2Hi = mesoCache.evalMeso(cache, sE2, gye + 1L);
+                                    }
+                                    e2Gy = gye;
+                                }
+                                meso2 = e2Lo + (e2Hi - e2Lo) * tye;
+                                haveE2 = true;
+                            }
+                            double me2Part = m2Part + 0.32 * meso2;
+                            int loE = pickSolidIndex(count, me2Part - 0.13 - eps);
+                            int hiE = pickSolidIndex(count, me2Part + 0.13 + eps);
+                            if (loE == hiE) {
+                                slot = offset + loE;
+                            } else {
+                                if (!haveF2) {
+                                    if (gyf != f2Gy) {
+                                        if (gyf == f2Gy - 1L) {
+                                            f2Hi = f2Lo;
+                                            f2Lo = fineCache.evalFine(cache, sF2, gyf);
+                                        } else {
+                                            f2Lo = fineCache.evalFine(cache, sF2, gyf);
+                                            f2Hi = fineCache.evalFine(cache, sF2, gyf + 1L);
+                                        }
+                                        f2Gy = gyf;
+                                    }
+                                    fine2 = f2Lo + (f2Hi - f2Lo) * tyf;
+                                    haveF2 = true;
+                                }
+                                slot = offset + pickSolidIndex(count, me2Part + 0.13 * fine2);
+                            }
+                        }
+                    }
+                }
+            }
+
             BlockState mat = states[slot];
-            out.add(wy, wy, mat != null ? mat : fallbackState);
+            BlockState resolved = mat != null ? mat : fallbackState;
+            if (!runOpen) {
+                runTop = wy;
+                runMat = resolved;
+                runOpen = true;
+            } else if (resolved != runMat) {
+                out.add(runTop, wy + 1, runMat);
+                runTop = wy;
+                runMat = resolved;
+            }
+
+            if (!shifted) {
+                if (--remM < 0) { remM = 13; gym--; }
+                if (--remE < 0) { remE = 5; gye--; }
+                if (--remF < 0) { remF = 2; gyf--; }
+            }
+        }
+        if (runOpen) {
+            out.add(runTop, bottomY, runMat);
         }
     }
 
@@ -1765,7 +2085,7 @@ public final class LayeredGeology implements GeologySampler {
         }
     }
 
-    private static final class WorkerState {
+    static final class WorkerState {
         final ColumnCache[] columns = new ColumnCache[128];
         final VoronoiGrid[] grids = new VoronoiGrid[4];
         final SeamBandInfo[] seamBands = new SeamBandInfo[32];
@@ -1774,6 +2094,9 @@ public final class LayeredGeology implements GeologySampler {
         final NoiseCellCache warpNoiseX = new NoiseCellCache();
         final NoiseCellCache warpNoiseZ = new NoiseCellCache();
         final NoiseCellCache foldWarpNoise = new NoiseCellCache();
+        final SolidPlaneCache solidMacroCache = new SolidPlaneCache(256);
+        final SolidPlaneCache solidMesoCache = new SolidPlaneCache(512);
+        final SolidPlaneCache solidFineCache = new SolidPlaneCache(512);
         final double[] scratchDist = new double[25];
         final int[] scratchActiveSites = new int[25];
         final BandTemplate[] scratchTemplates = new BandTemplate[27];
@@ -1868,6 +2191,88 @@ public final class LayeredGeology implements GeologySampler {
             BandTemplate tpl = arr[base + evict];
             tpl.init(owner, seam, province, sequence, band, oreCompatibleOnly);
             return tpl;
+        }
+    }
+
+    /**
+     * Direct-mapped per-worker cache of 4-corner 2D noise plane values for solid-stone 3D octaves.
+     * Reuses corner hashes across all columns in a chunk that share the same XZ noise cell and Y plane.
+     */
+    private static final class SolidPlaneCache {
+        private final int mask;
+        private final boolean[] valid;
+        private final long[] kSeed;
+        private final long[] kGy;
+        private final long[] kGx;
+        private final long[] kGz;
+        private final double[] v00;
+        private final double[] v10;
+        private final double[] v01;
+        private final double[] v11;
+
+        SolidPlaneCache(int size) {
+            this.mask = size - 1;
+            this.valid = new boolean[size];
+            this.kSeed = new long[size];
+            this.kGy = new long[size];
+            this.kGx = new long[size];
+            this.kGz = new long[size];
+            this.v00 = new double[size];
+            this.v10 = new double[size];
+            this.v01 = new double[size];
+            this.v11 = new double[size];
+        }
+
+        double evalMacro(ColumnCache cache, long fieldSeed, long gy) {
+            return this.eval(fieldSeed, gy, cache.smGx, cache.smGz, cache.smColHash,
+                cache.smC00, cache.smC10, cache.smC01, cache.smC11,
+                cache.smTx, cache.smInvTx, cache.smTz, cache.smInvTz);
+        }
+
+        double evalMeso(ColumnCache cache, long fieldSeed, long gy) {
+            return this.eval(fieldSeed, gy, cache.seGx, cache.seGz, cache.seColHash,
+                cache.seC00, cache.seC10, cache.seC01, cache.seC11,
+                cache.seTx, cache.seInvTx, cache.seTz, cache.seInvTz);
+        }
+
+        double evalFine(ColumnCache cache, long fieldSeed, long gy) {
+            return this.eval(fieldSeed, gy, cache.sfGx, cache.sfGz, cache.sfColHash,
+                cache.sfC00, cache.sfC10, cache.sfC01, cache.sfC11,
+                cache.sfTx, cache.sfInvTx, cache.sfTz, cache.sfInvTz);
+        }
+
+        private double eval(
+                long fieldSeed, long gy, long gx, long gz, long colHash,
+                long c00, long c10, long c01, long c11,
+                double tx, double invTx, double tz, double invTz
+        ) {
+            int slot = (int) ((fieldSeed ^ colHash ^ (gy * 0x94D049BB133111EBL)) & this.mask);
+            double c00Val, c10Val, c01Val, c11Val;
+            if (this.valid[slot] && this.kSeed[slot] == fieldSeed && this.kGy[slot] == gy
+                    && this.kGx[slot] == gx && this.kGz[slot] == gz) {
+                c00Val = this.v00[slot];
+                c10Val = this.v10[slot];
+                c01Val = this.v01[slot];
+                c11Val = this.v11[slot];
+            } else {
+                long planeSeed = fieldSeed ^ Long.rotateLeft(mix(gy), 17);
+                c00Val = (mix(planeSeed ^ c00) >>> 11) * 0x1.0p-52 - 1.0;
+                c10Val = (mix(planeSeed ^ c10) >>> 11) * 0x1.0p-52 - 1.0;
+                c01Val = (mix(planeSeed ^ c01) >>> 11) * 0x1.0p-52 - 1.0;
+                c11Val = (mix(planeSeed ^ c11) >>> 11) * 0x1.0p-52 - 1.0;
+                this.valid[slot] = true;
+                this.kSeed[slot] = fieldSeed;
+                this.kGy[slot] = gy;
+                this.kGx[slot] = gx;
+                this.kGz[slot] = gz;
+                this.v00[slot] = c00Val;
+                this.v10[slot] = c10Val;
+                this.v01[slot] = c01Val;
+                this.v11[slot] = c11Val;
+            }
+            double a = c00Val * invTx + c10Val * tx;
+            double b = c01Val * invTx + c11Val * tx;
+            return a * invTz + b * tz;
         }
     }
 
@@ -2198,7 +2603,7 @@ public final class LayeredGeology implements GeologySampler {
         }
     }
 
-    private static final class ColumnCache {
+    static final class ColumnCache {
         float cliffExposure;
         float mesaWeight;
         boolean initialized;
@@ -2214,10 +2619,13 @@ public final class LayeredGeology implements GeologySampler {
         long gx120, gz120;
         double tx120, invTx120, tz120, invTz120;
         long c120_00, c120_10, c120_01, c120_11;
+        long smGx, smGz, smColHash;
         double smTx, smInvTx, smTz, smInvTz;
         long smC00, smC10, smC01, smC11;
+        long seGx, seGz, seColHash;
         double seTx, seInvTx, seTz, seInvTz;
         long seC00, seC10, seC01, seC11;
+        long sfGx, sfGz, sfColHash;
         double sfTx, sfInvTx, sfTz, sfInvTz;
         long sfC00, sfC10, sfC01, sfC11;
         final long[] provinces = new long[27];
@@ -2332,6 +2740,9 @@ public final class LayeredGeology implements GeologySampler {
             double mz = this.z / 16.0;
             long mgx = (long) Math.floor(mx);
             long mgz = (long) Math.floor(mz);
+            this.smGx = mgx;
+            this.smGz = mgz;
+            this.smColHash = (mgx * 0x9E3779B97F4A7C15L) ^ (mgz * 0xBF58476D1CE4E5B9L);
             double mtx = mx - mgx, mtz = mz - mgz;
             this.smTx = mtx * mtx * (3.0 - 2.0 * mtx);
             this.smInvTx = 1.0 - this.smTx;
@@ -2349,6 +2760,9 @@ public final class LayeredGeology implements GeologySampler {
             double ez = (0.6 * this.x + 0.8 * this.z) / 6.0;
             long egx = (long) Math.floor(ex);
             long egz = (long) Math.floor(ez);
+            this.seGx = egx;
+            this.seGz = egz;
+            this.seColHash = (egx * 0x9E3779B97F4A7C15L) ^ (egz * 0xBF58476D1CE4E5B9L);
             double etx = ex - egx, etz = ez - egz;
             this.seTx = etx * etx * (3.0 - 2.0 * etx);
             this.seInvTx = 1.0 - this.seTx;
@@ -2366,6 +2780,9 @@ public final class LayeredGeology implements GeologySampler {
             double fz = (-0.8 * this.x + 0.6 * this.z) / 3.0;
             long fgx = (long) Math.floor(fx);
             long fgz = (long) Math.floor(fz);
+            this.sfGx = fgx;
+            this.sfGz = fgz;
+            this.sfColHash = (fgx * 0x9E3779B97F4A7C15L) ^ (fgz * 0xBF58476D1CE4E5B9L);
             double ftx = fx - fgx, ftz = fz - fgz;
             this.sfTx = ftx * ftx * (3.0 - 2.0 * ftx);
             this.sfInvTx = 1.0 - this.sfTx;

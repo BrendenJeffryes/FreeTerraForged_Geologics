@@ -165,7 +165,7 @@ public final class GeologicalSurfaceRules {
             if (this.colSpansValid && topY <= this.colSpansMaxY && minY >= this.colSpansMinY) {
                 return;
             }
-            int fillMinY = Math.min(minY, this.minBuildHeight);
+            int fillMinY = Math.max(this.minBuildHeight, minY);
             int fillMaxY = Math.max(topY, this.surfaceY);
             this.colSpans.reset();
             this.generator.surfaceGeology.fillColumnSpan(
@@ -198,7 +198,7 @@ public final class GeologicalSurfaceRules {
             this.ensureColumn(x, z);
             BlockState material;
             if (this.lastLocal && y >= this.minBuildHeight) {
-                this.ensureColumnSpans(x, z, y, this.minBuildHeight);
+                this.ensureColumnSpans(x, z, y, this.oreCompatibleOnly ? Math.min(y, 1) : this.minBuildHeight);
                 material = this.colSpans.get(y);
             } else {
                 material = materialFor(this.generator.surfaceGeology.sample(x, y, z, this.column,

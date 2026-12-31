@@ -144,6 +144,11 @@ public class ScreeFeature extends Feature<Config> {
             boolean[] erodedToRock = new boolean[16 * 16];
             boolean[] screeTuff = new boolean[16 * 16];
             boolean[] eligibleBiome = new boolean[16 * 16];
+            boolean runGroundShading = settings.strataDecorator && settings.structuredStrata
+                    && generatorContext.outcropDecoration != null
+                    && generatorContext.outcropDecoration.hasShading();
+            int seaThreshold = generator.getSeaLevel() - 1;
+            float desertMinHeight = levels.ground(10);
             for(int z = 0; z < 16; z++) {
                 for(int x = 0; x < 16; x++) {
                     int worldX = chunkPos.getBlockX(x);
@@ -152,6 +157,14 @@ public class ScreeFeature extends Feature<Config> {
                     Cell cell = chunkCells != null ? chunkCells[z * 16 + x] : generatorContext.lookup.lookup(worldX, worldZ);
                     int scaledY = levels.scale(cell.height);
                     int surfaceY = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
+
+                    boolean canErodeColumn = surfaceY <= scaledY && surfaceY >= seaThreshold;
+                    boolean canErodeDesert = surfaceY <= scaledY && cell.height >= desertMinHeight && cell.gradient >= 0.15F;
+                    boolean needBiomeForShading = runGroundShading && surfaceY >= seaThreshold;
+                    if (!canErodeColumn && !canErodeDesert && !needBiomeForShading) {
+                        continue;
+                    }
+
                     Holder<Biome> biome = level.getBiome(pos.set(worldX, surfaceY, worldZ));
 
                     pos.set(worldX, surfaceY, worldZ);
@@ -166,7 +179,7 @@ public class ScreeFeature extends Feature<Config> {
                     boolean notBadlands = !GeologicalSurfaceRules.isBadlands(biome);
                     eligibleBiome[z * 16 + x] = notBadlands;
 
-                    if(surfaceY <= scaledY && surfaceY >= generator.getSeaLevel() - 1 && notBadlands) {
+                    if(canErodeColumn && notBadlands) {
                         if (chunkCells == null && cell.gradient == 0.0F) {
                             generatorContext.lookup.computeSteepness(cell, worldX, worldZ);
                         }
@@ -186,9 +199,7 @@ public class ScreeFeature extends Feature<Config> {
                     }
                 }
             }
-            if (settings.strataDecorator && settings.structuredStrata
-                    && generatorContext.outcropDecoration != null
-                    && generatorContext.outcropDecoration.hasShading()) {
+            if (runGroundShading) {
                 shadeGroundContacts(config, levels, rand, clusterNoise, warpX, warpZ, generator, generatorContext,
                     level, chunk, chunkPos, chunkCells, screeTerrain, erodedToRock, screeTuff, eligibleBiome, settings.oreCompatibleStoneOnly);
             }
@@ -369,6 +380,7 @@ public class ScreeFeature extends Feature<Config> {
         int borderMaxX = Math.min(15 + radius, maxCandX + radius);
         int borderMinZ = Math.max(-radius, minCandZ - radius);
         int borderMaxZ = Math.min(15 + radius, maxCandZ + radius);
+        float maxSlopeMod = Math.max(0.0F, config.slopeModifier());
         for (int lz = borderMinZ; lz <= borderMaxZ; lz++) {
             for (int lx = borderMinX; lx <= borderMaxX; lx++) {
                 if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16) continue;
@@ -386,7 +398,9 @@ public class ScreeFeature extends Feature<Config> {
                 if ((ground && top.is(FTFBlockTags.ERODIBLE) || checkScreeTuff) && screeTerrain != null) {
                     Cell nCell = screeTerrain.lookup(wx, wz);
                     int scaledY = levels.scale(nCell.height);
-                    if (surfaceY <= scaledY && surfaceY >= seaThreshold
+                    float neededSlope = checkScreeTuff ? config.screeSteepness() : config.rockSteepness();
+                    if (nCell.gradient + maxSlopeMod > neededSlope
+                            && surfaceY <= scaledY && surfaceY >= seaThreshold
                             && !nCell.terrain.isRiver() && !nCell.terrain.isWetland()
                             && nCell.terrain != TerrainType.VOLCANO_PIPE) {
                         Holder<Biome> biome = level.getBiome(pos.set(wx, surfaceY, wz));
@@ -476,7 +490,7 @@ public class ScreeFeature extends Feature<Config> {
                 double gx = (terrain.lookup(wx + 1, wz).height - terrain.lookup(wx - 1, wz).height) * 0.5 * terrainScale;
                 double gz = (terrain.lookup(wx, wz + 1).height - terrain.lookup(wx, wz - 1).height) * 0.5 * terrainScale;
                 double faceTop = uphillFaceTop(terrain, wx, wz, surfaceY, terrainScale, gx, gz);
-                double roundness = columnRoundness(terrain, wx, wz, terrainScale);
+                double roundness = Double.NaN;
                 Cell cell = chunkCells != null && chunkCells.length >= 256
                     ? chunkCells[lz * 16 + lx] : terrain.lookup(wx, wz);
                 int bottomY = Math.max(minBuildHeight, lowestY);
@@ -507,6 +521,10 @@ public class ScreeFeature extends Feature<Config> {
                     if (!Double.isFinite(bestHoriz)) continue;
                     double faceHeight = faceTop - bestGroundY;
                     if (faceHeight <= 4.0) continue;
+                    if (Double.isNaN(roundness)) {
+                        roundness = columnRoundness(terrain, wx, wz, terrainScale);
+                    }
+                    if (!outcrop.canShadeBaseContact(bestHoriz, y - bestGroundY, faceHeight, roundness)) continue;
                     BlockState baseRock = GeologicalSurfaceRules.materialFor(
                         geology.sample(wx, y, wz, cell, terrainScale), oreCompatibleOnly);
                     if ((current.is(Blocks.COBBLESTONE) && !baseRock.is(Blocks.COBBLESTONE))

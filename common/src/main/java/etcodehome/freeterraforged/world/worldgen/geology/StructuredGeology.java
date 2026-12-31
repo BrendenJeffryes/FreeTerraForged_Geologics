@@ -18,6 +18,7 @@ public final class StructuredGeology implements GeologySampler {
     private static final long FEATHER_SALT = 0x4b72e69c5d3a1f0bL;
 
     private final GeologySampler basement, cover;
+    private final @Nullable LayeredGeology baseLayered;
     private final @Nullable LayeredGeology coverLayered;
     private final long seed;
     private final double scale;
@@ -29,6 +30,7 @@ public final class StructuredGeology implements GeologySampler {
         final Column[] columns = new Column[128];
         final LayeredGeology.NoiseCellCache basinNoise = new LayeredGeology.NoiseCellCache();
         final LayeredGeology.NoiseCellCache contactNoise = new LayeredGeology.NoiseCellCache();
+        final LayeredGeology.BedBounds scratchBounds = new LayeredGeology.BedBounds();
     }
 
     public StructuredGeology(GeologySampler basement, GeologySampler cover, long seed, int regionSize,
@@ -40,6 +42,7 @@ public final class StructuredGeology implements GeologySampler {
                              int seaLevel, GeologySettings settings, @Nullable VolcanoField volcanoField) {
         this.basement = basement;
         this.cover = cover;
+        this.baseLayered = basement instanceof LayeredGeology layered ? layered : null;
         this.coverLayered = cover instanceof LayeredGeology layered ? layered : null;
         this.seed = seed;
         this.scale = Math.max(128, regionSize);
@@ -66,7 +69,10 @@ public final class StructuredGeology implements GeologySampler {
     }
 
     private Column column(int x, int z) {
-        WorkerState worker = this.workerState.get();
+        return this.column(this.workerState.get(), x, z);
+    }
+
+    private Column column(WorkerState worker, int x, int z) {
         Column[] cache = worker.columns;
         // 16x8 spatial tile keeps working set tiny in L2 while avoiding collisions across adjacent columns.
         int slot = ((z & 7) << 4) | (x & 15);
@@ -203,7 +209,8 @@ public final class StructuredGeology implements GeologySampler {
         if (topY < bottomY) {
             return;
         }
-        Column c = this.column(x, z);
+        WorkerState sgWorker = this.workerState.get();
+        Column c = this.column(sgWorker, x, z);
         if (!c.softTransition) {
             int curTop = topY;
             while (curTop >= bottomY) {
@@ -231,88 +238,129 @@ public final class StructuredGeology implements GeologySampler {
             return;
         }
 
+        LayeredGeology.WorkerState coverWorker = null;
+        LayeredGeology.ColumnCache coverCache = null;
+        if ((double) topY >= c.contactLo) {
+            coverWorker = this.coverLayered.worker();
+            coverCache = this.coverLayered.prepareColumn(coverWorker, x, z, cliffExposure, mesaWeight);
+        }
+        LayeredGeology.WorkerState baseWorker = null;
+        LayeredGeology.ColumnCache baseCache = null;
+
         int curTop = topY;
         // 1. Undraped pure cover above the drape ceiling -> fast cover span sweep.
         if (curTop >= bottomY && (double) curTop >= c.drapeTop) {
             int subBottom = clampLower(c.drapeTop, bottomY, curTop);
-            this.coverLayered.fillLayeredSpan(
-                x, z, curTop, subBottom, 0.0, cliffExposure,
-                mesaWeight, oreCompatibleOnly, fallbackState, out
+            this.coverLayered.fillLayeredSpanPrepared(
+                coverWorker, coverCache, curTop, subBottom, null,
+                cliffExposure, oreCompatibleOnly, fallbackState, out
             );
             curTop = subBottom - 1;
         }
-        // 2. Draped pure cover between the transition ceiling and drape ceiling.
+        // 2. Draped pure cover between the transition ceiling and drape ceiling -> fast BandTemplate sweep.
         if (curTop >= bottomY && (double) curTop >= c.contactHi) {
             int subBottom = clampLower(c.contactHi, bottomY, curTop);
-            this.fillDrapedCoverSubSpan(c, x, z, curTop, subBottom, cliffExposure, mesaWeight,
-                oreCompatibleOnly, fallbackState, out);
+            this.coverLayered.fillLayeredSpanPrepared(
+                coverWorker, coverCache, curTop, subBottom, c,
+                cliffExposure, oreCompatibleOnly, fallbackState, out
+            );
             curTop = subBottom - 1;
         }
-        // 3. Per-bed vertical feathering across [contactLo .. contactHi).
+        // 3. Per-bed vertical feathering across [contactLo .. contactHi) with run coalescing.
         if (curTop >= bottomY && (double) curTop >= c.contactLo) {
             int subBottom = clampLower(c.contactLo, bottomY, curTop);
+            LayeredGeology.BedBounds bounds = sgWorker.scratchBounds;
             int y = curTop;
+            int runTop = curTop;
+            boolean runOpen = false;
+            boolean runCover = false;
             while (y >= subBottom) {
-                Bedding coverBed = this.coverBeddingAt(c, x, y, z, mesaWeight);
-                double bedWorldLower = c.coverLocalToWorld(coverBed.lowerY());
-                double bedWorldUpper = c.coverLocalToWorld(coverBed.upperY());
-                int bedBottom = clampLower(bedWorldLower, subBottom, y);
-                boolean useCover = this.shouldUseCover(c, coverBed.band(), coverBed.index(),
-                    0.5 * (bedWorldLower + bedWorldUpper));
-                if (useCover) {
-                    this.fillDrapedCoverSubSpan(c, x, z, y, bedBottom, cliffExposure, mesaWeight,
-                        oreCompatibleOnly, fallbackState, out);
-                } else {
-                    this.fillBasementSubSpan(c, x, z, y, bedBottom, cliffExposure, mesaWeight,
-                        oreCompatibleOnly, fallbackState, out);
+                this.coverLayered.findDrapedBedBounds(coverWorker, coverCache, c, y, oreCompatibleOnly, bounds);
+                int bedBottom = clampLower(bounds.worldLower, subBottom, y);
+                boolean useCover = this.shouldUseCover(c, bounds.band, bounds.index,
+                    0.5 * (bounds.worldLower + bounds.worldUpper));
+                if (!runOpen) {
+                    runTop = y;
+                    runCover = useCover;
+                    runOpen = true;
+                } else if (useCover != runCover) {
+                    int runBot = y + 1;
+                    if (runCover) {
+                        this.coverLayered.fillLayeredSpanPrepared(
+                            coverWorker, coverCache, runTop, runBot, c,
+                            cliffExposure, oreCompatibleOnly, fallbackState, out
+                        );
+                    } else if (this.baseLayered != null) {
+                        if (baseWorker == null) {
+                            baseWorker = this.baseLayered.worker();
+                            baseCache = this.baseLayered.prepareColumn(baseWorker, x, z, cliffExposure, mesaWeight);
+                        }
+                        this.baseLayered.fillLayeredSpanPrepared(
+                            baseWorker, baseCache, runTop, runBot, null,
+                            cliffExposure, oreCompatibleOnly, fallbackState, out
+                        );
+                    } else {
+                        this.fillBasementFallback(c, x, z, runTop, runBot, cliffExposure, mesaWeight,
+                            oreCompatibleOnly, fallbackState, out);
+                    }
+                    runTop = y;
+                    runCover = useCover;
                 }
                 y = bedBottom - 1;
+            }
+            if (runOpen) {
+                if (runCover) {
+                    this.coverLayered.fillLayeredSpanPrepared(
+                        coverWorker, coverCache, runTop, subBottom, c,
+                        cliffExposure, oreCompatibleOnly, fallbackState, out
+                    );
+                } else if (this.baseLayered != null) {
+                    if (baseWorker == null) {
+                        baseWorker = this.baseLayered.worker();
+                        baseCache = this.baseLayered.prepareColumn(baseWorker, x, z, cliffExposure, mesaWeight);
+                    }
+                    this.baseLayered.fillLayeredSpanPrepared(
+                        baseWorker, baseCache, runTop, subBottom, null,
+                        cliffExposure, oreCompatibleOnly, fallbackState, out
+                    );
+                } else {
+                    this.fillBasementFallback(c, x, z, runTop, subBottom, cliffExposure, mesaWeight,
+                        oreCompatibleOnly, fallbackState, out);
+                }
             }
             curTop = subBottom - 1;
         }
         // 4. Pure basement below contactLo -> fast basement span sweep.
         if (curTop >= bottomY) {
-            this.fillBasementSubSpan(c, x, z, curTop, bottomY, cliffExposure, mesaWeight,
-                oreCompatibleOnly, fallbackState, out);
+            if (this.baseLayered != null) {
+                if (baseWorker == null) {
+                    baseWorker = this.baseLayered.worker();
+                    baseCache = this.baseLayered.prepareColumn(baseWorker, x, z, cliffExposure, mesaWeight);
+                }
+                this.baseLayered.fillLayeredSpanPrepared(
+                    baseWorker, baseCache, curTop, bottomY, null,
+                    cliffExposure, oreCompatibleOnly, fallbackState, out
+                );
+            } else {
+                this.fillBasementFallback(c, x, z, curTop, bottomY, cliffExposure, mesaWeight,
+                    oreCompatibleOnly, fallbackState, out);
+            }
         }
     }
 
-    private void fillDrapedCoverSubSpan(
+    private void fillBasementFallback(
             Column c, int x, int z, int topY, int bottomY,
             float cliffExposure, float mesaWeight,
             boolean oreCompatibleOnly, @Nullable BlockState fallbackState, ColumnSpans out
     ) {
         int y = topY;
         while (y >= bottomY) {
-            RockSample rock = this.sampleCoverDraped(c, x, y, z, cliffExposure, mesaWeight);
+            RockSample rock = this.sampleBasement(c, x, y, z, cliffExposure, mesaWeight);
             BlockState mat = GeologicalSurfaceRules.materialFor(rock, oreCompatibleOnly);
             if (mat == null) mat = fallbackState;
             int sb = clampLower(rock.lowerBoundaryY(), bottomY, y);
             out.add(y, sb, mat);
             y = sb - 1;
-        }
-    }
-
-    private void fillBasementSubSpan(
-            Column c, int x, int z, int topY, int bottomY,
-            float cliffExposure, float mesaWeight,
-            boolean oreCompatibleOnly, @Nullable BlockState fallbackState, ColumnSpans out
-    ) {
-        if (this.basement instanceof LayeredGeology baseLayered) {
-            baseLayered.fillLayeredSpan(
-                x, z, topY, bottomY, 0.0, cliffExposure,
-                mesaWeight, oreCompatibleOnly, fallbackState, out
-            );
-        } else {
-            int y = topY;
-            while (y >= bottomY) {
-                RockSample rock = this.sampleBasement(c, x, y, z, cliffExposure, mesaWeight);
-                BlockState mat = GeologicalSurfaceRules.materialFor(rock, oreCompatibleOnly);
-                if (mat == null) mat = fallbackState;
-                int sb = clampLower(rock.lowerBoundaryY(), bottomY, y);
-                out.add(y, sb, mat);
-                y = sb - 1;
-            }
         }
     }
 
@@ -407,7 +455,7 @@ public final class StructuredGeology implements GeologySampler {
         return young ? 2 : 0;
     }
 
-    private static final class Column {
+    static final class Column {
         boolean initialized;
         boolean softTransition;
         boolean featherNoiseReady;

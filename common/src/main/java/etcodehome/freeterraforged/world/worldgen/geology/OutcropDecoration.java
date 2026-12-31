@@ -332,6 +332,11 @@ public final class OutcropDecoration {
         return peak * Math.clamp(1.0 - dist / reach, 0, 1);
     }
 
+    public boolean canShadeBaseContact(double horizDist, int dy, double faceHeight, double roundness) {
+        return this.shading != null && this.settings.creviceShading() > 0
+            && baseContactStrength(horizDist, dy, faceHeight, roundness) > 0;
+    }
+
     public BlockState shadeBaseContact(int x, int y, int z, BlockState current, BlockState baseRock,
                                        double horizDist, int groundY, double faceHeight, double roundness,
                                        boolean oreCompatibleOnly) {
