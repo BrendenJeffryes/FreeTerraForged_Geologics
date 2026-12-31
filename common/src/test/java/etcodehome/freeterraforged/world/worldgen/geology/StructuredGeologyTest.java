@@ -71,7 +71,7 @@ class StructuredGeologyTest {
     @Test
     void volcanoFieldInterleavesVolcanicStrataAcrossApron() {
         var volcano = VolcanoField.of(java.util.List.of(new VolcanoField.Volcano(0, 0, 1200, 777L)));
-        var settings = GeologySettings.DISABLED;
+        var settings = GeologySettings.DISABLED.withGeologicalDistribution(true);
         // Force carbonate shelf outside the volcano so the sedimentary -> volcanic transition is unambiguous.
         for (var seq : RegionalSequence.values()) {
             if (seq == RegionalSequence.CARBONATE_SHELF || seq.isVolcanic() || seq.isBiomeDriven()) continue;

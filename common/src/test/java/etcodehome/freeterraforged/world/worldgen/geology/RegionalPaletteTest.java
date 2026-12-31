@@ -73,11 +73,16 @@ class RegionalPaletteTest {
         assertEquals(7, palette.withWeight(7).with(RegionalPalette.Role.PRIMARY, List.of()).weight());
         for (String input : List.of("{\"red_beds\":{\"weight\": -1}}", "{\"red_beds\":{\"weight\": 101}}",
             """
-            {"carbonate_shelf":{"weight":0},"red_beds":{"weight":0},"delta_plain":{"weight":0}}
+            {"carbonate_shelf":{"weight":0},"red_beds":{"weight":0},"delta_plain":{"weight":0},"banded_gneiss":{"weight":0},"migmatite":{"weight":0},"volcanic_arc":{"weight":0},"basalt_and_ash":{"weight":0},"white_stone":{"weight":0},"red_brown_stone":{"weight":0},"gray_stone":{"weight":0}}
             """)) {
             var settings = JsonParser.parseString("{\"regionalPalettes\":" + input + "}");
             assertTrue(GeologySettings.CODEC.parse(JsonOps.INSTANCE, settings).error().isPresent(), input);
         }
+        // Disabling all sedimentary palettes is allowed when other regional palettes remain enabled.
+        var nonSedOnly = JsonParser.parseString("""
+            {"regionalPalettes":{"carbonate_shelf":{"weight":0},"red_beds":{"weight":0},"delta_plain":{"weight":0}}}
+            """);
+        assertTrue(GeologySettings.CODEC.parse(JsonOps.INSTANCE, nonSedOnly).result().isPresent());
         // Retired sequence names from older presets are ignored cleanly on decode.
         var retired = JsonParser.parseString("""
             {"regionalPalettes":{"black_shale_basin":{"weight":3},"basalt_flows":{"weight":2},"mesa":{"primary":["minecraft:terracotta"]}}}
@@ -137,6 +142,37 @@ class RegionalPaletteTest {
         }
         assertEquals(3333, solidTotal, 250);
         assertEquals(solidTotal * 0.6, whiteCount, 150);
+    }
+
+    @Test
+    void flatWeightedDistributionSamplesAllTenRegionalPalettesProportionally() {
+        var weights = new int[RegionalSequence.values().length];
+        Arrays.fill(weights, 1);
+        int[] counts = new int[RegionalSequence.values().length];
+        int total = 20_000;
+        for (int province = 0; province < total; province++) {
+            var selected = RegionalSequence.forProvince(province, false, 0.9, weights, false);
+            assertNotSame(RegionalSequence.MESA, selected);
+            counts[selected.ordinal()]++;
+        }
+        // Each of the 10 non-Mesa palettes should appear ~10% of the time (2,000 +/- 250) even in cover.
+        for (var sequence : RegionalSequence.values()) {
+            if (sequence == RegionalSequence.MESA) {
+                assertEquals(0, counts[sequence.ordinal()]);
+            } else {
+                assertEquals(2000, counts[sequence.ordinal()], 250, sequence.name());
+            }
+        }
+
+        // Boosting one palette weight increases its global share directly across all 10 palettes.
+        weights[RegionalSequence.WHITE_STONE.ordinal()] = 11; // 11 out of 20 = 55%
+        int whiteCount = 0;
+        for (int province = 0; province < total; province++) {
+            if (RegionalSequence.forProvince(province, false, 0.0, weights, false) == RegionalSequence.WHITE_STONE) {
+                whiteCount++;
+            }
+        }
+        assertEquals(11_000, whiteCount, 350);
     }
 
     @Test

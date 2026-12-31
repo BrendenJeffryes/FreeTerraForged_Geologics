@@ -57,9 +57,11 @@ public final class StructuredGeology implements GeologySampler {
                                            float folding, GeologySettings settings, @Nullable VolcanoField volcanoField) {
         float regionalBeds = settings.decoration().regionalBeds();
         return new StructuredGeology(new LayeredGeology(seed, regionSize, seaLevel, tilt, folding, settings.layers(),
-            regionalBeds, LayeredGeology.Stratigraphy.BASEMENT, settings.regionalPalettes(), null, volcanoField),
+            regionalBeds, LayeredGeology.Stratigraphy.BASEMENT, settings.regionalPalettes(), null, volcanoField,
+            settings.geologicalDistribution()),
             new LayeredGeology(seed, regionSize, seaLevel, tilt * 0.75F, folding * 0.6F,
-                settings.layers(), regionalBeds, LayeredGeology.Stratigraphy.COVER, settings.regionalPalettes(), null, volcanoField),
+                settings.layers(), regionalBeds, LayeredGeology.Stratigraphy.COVER, settings.regionalPalettes(), null, volcanoField,
+                settings.geologicalDistribution()),
             seed, regionSize, seaLevel, settings, volcanoField);
     }
 

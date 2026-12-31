@@ -18,7 +18,7 @@ import java.util.function.Consumer;
 final class StrataSettingsPage extends PresetEditorPage {
     private final @Nullable Preset draft;
     private StrataPreview preview;
-    private int span = 640;
+    private int zoom = 25;
     private int slice;
     private Integer centerY;
 
@@ -64,6 +64,8 @@ final class StrataSettingsPage extends PresetEditorPage {
             Minecraft.getInstance().setScreen(new RegionalPalettesScreen(this.screen, preset,
                 this.screen.getSettings().options().seed(), geology -> settings.geology = geology));
         }).size(150, 20).build());
+        this.addToggle(settings.geology.geologicalDistribution(), "freeterraforged.gui.button.geologicalDistribution",
+            value -> settings.geology = settings.geology.withGeologicalDistribution(value));
         this.addSlider(decoration.cliffAccents(), 0, 1, "freeterraforged.gui.slider.cliffAccents", value ->
             settings.geology = settings.geology.withDecoration(settings.geology.decoration().withCliffAccents(value)));
         this.addSlider(decoration.regionalBeds(), 0, 1, "freeterraforged.gui.slider.regionalBeds", value ->
@@ -99,12 +101,12 @@ final class StrataSettingsPage extends PresetEditorPage {
         this.addSlider(layers.lensThickness(), 0, Layers.MAX_LENS_THICKNESS, "freeterraforged.gui.slider.lensThickness",
             value -> settings.geology = settings.geology.withLayers(settings.geology.layers().withLensThickness(value)));
 
-        var spanSlider = PresetWidgets.createIntSlider(this.span, 64, 2048, "freeterraforged.gui.slider.strataPreviewSpan",
-            (slider, value) -> {
-                this.span = (int) slider.scaleValue(value);
+        var zoomSlider = PresetWidgets.createIntSlider(this.zoom, StrataPreview.MIN_ZOOM, StrataPreview.MAX_ZOOM,
+            "freeterraforged.gui.slider.strataPreviewZoom", (slider, value) -> {
+                this.zoom = (int) slider.scaleValue(value);
                 return value;
             });
-        this.placePreviewSlider(spanSlider, x, top + 24, width);
+        this.placePreviewSlider(zoomSlider, x, top + 24, width);
         var world = preset.world().properties;
         if (this.centerY == null) {
             this.centerY = Math.clamp(world.seaLevel + 40, -world.worldDepth, world.worldHeight - 1);
@@ -119,7 +121,7 @@ final class StrataSettingsPage extends PresetEditorPage {
         int previewY = top + 74;
         int height = Math.max(16, Math.min(width * 2 / 3, this.screen.height - previewY - 56));
         this.preview = new StrataPreview(preset, this.screen.getSettings().options().seed(),
-            () -> this.span, () -> this.centerY, () -> this.slice, x, previewY, width, height);
+            () -> this.zoom, () -> this.centerY, () -> this.slice, x, previewY, width, height);
         this.screen.addWidgetToScreen(this.preview);
         this.screen.addWidgetToScreen(Button.builder(Component.translatable("freeterraforged.gui.button.nextStrataSlice"),
             button -> this.slice = StrataPreview.nextSlice(this.slice))

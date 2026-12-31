@@ -32,6 +32,11 @@ import java.util.function.Supplier;
 import java.util.IdentityHashMap;
 
 final class StrataPreview extends AbstractWidget implements AutoCloseable {
+    static final int MIN_ZOOM = 1;
+    static final int MAX_ZOOM = 100;
+    private static final double MIN_ZOOM_VERTICAL_BLOCKS = 768.0;
+    private static final double MAX_ZOOM_VERTICAL_BLOCKS = 48.0;
+
     static final int IMAGE_WIDTH = 384;
     private static final int IMAGE_HEIGHT = 192;
     private static final int[] SLICE_OFFSETS = {0, 1, -1, 3, -3, 7, -7};
@@ -40,7 +45,7 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
     private final Preset preset;
     private final long seed;
     private final PositionalRandomFactory deepslateRandom;
-    private final IntSupplier span;
+    private final IntSupplier zoom;
     private final IntSupplier centerY;
     private final IntSupplier slice;
     private final Supplier<@Nullable RegionalSequence> selectedPalette;
@@ -50,25 +55,31 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
     private Frame frame;
     private CrossSection crossSection;
 
-    StrataPreview(Preset preset, long seed, IntSupplier span, IntSupplier centerY, IntSupplier slice,
+    StrataPreview(Preset preset, long seed, IntSupplier zoom, IntSupplier centerY, IntSupplier slice,
                   int x, int y, int width, int height) {
-        this(preset, seed, span, centerY, slice, () -> null, x, y, width, height);
+        this(preset, seed, zoom, centerY, slice, () -> null, x, y, width, height);
     }
 
-    StrataPreview(Preset preset, long seed, IntSupplier span, IntSupplier centerY, IntSupplier slice,
+    StrataPreview(Preset preset, long seed, IntSupplier zoom, IntSupplier centerY, IntSupplier slice,
                   Supplier<@Nullable RegionalSequence> selectedPalette, int x, int y, int width, int height) {
         super(x, y, width, height, Component.translatable("freeterraforged.gui.strataPreview.title"));
         this.preset = preset;
         this.seed = seed;
         this.deepslateRandom = WorldgenRandom.Algorithm.XOROSHIRO.newInstance(seed).forkPositional()
             .fromHashOf(ResourceLocation.withDefaultNamespace("deepslate")).forkPositional();
-        this.span = span;
+        this.zoom = zoom;
         this.centerY = centerY;
         this.slice = slice;
         this.selectedPalette = selectedPalette;
         this.texture = new DynamicTexture(new NativeImage(IMAGE_WIDTH, IMAGE_HEIGHT, false));
         this.textureId = Minecraft.getInstance().getTextureManager().register("freeterraforged-strata-preview", this.texture);
         this.active = false;
+    }
+
+    static int verticalBlocksForZoom(int zoomLevel) {
+        double t = Math.clamp((zoomLevel - MIN_ZOOM) / (double) (MAX_ZOOM - MIN_ZOOM), 0.0, 1.0);
+        return Math.max(16, (int) Math.round(MIN_ZOOM_VERTICAL_BLOCKS
+            * Math.pow(MAX_ZOOM_VERTICAL_BLOCKS / MIN_ZOOM_VERTICAL_BLOCKS, t)));
     }
 
     static int nextSlice(int current) {
@@ -92,11 +103,14 @@ final class StrataPreview extends AbstractWidget implements AutoCloseable {
         var world = this.preset.world().properties;
         int minY = -Math.max(0, world.worldDepth);
         int maxY = Math.max(0, world.worldHeight - 1);
-        int verticalSpan = Math.min(palette == null ? IMAGE_HEIGHT : 96, maxY - minY + 1);
+        int baseVertical = verticalBlocksForZoom(this.zoom.getAsInt());
+        int verticalSpan = Math.min(baseVertical, maxY - minY + 1);
+        double aspect = Math.max(0.5, (double) this.width / Math.max(1, this.height));
+        int horizontalSpan = Math.max(16, (int) Math.round(baseVertical * aspect));
         int bottom = Math.clamp(this.centerY.getAsInt() - verticalSpan / 2, minY, maxY - verticalSpan + 1);
         Frame current = new Frame(settings.strataRegionSize, world.seaLevel, settings.geologicalTilt,
             settings.geologicalFolding, settings.geology, palette == null && settings.oreCompatibleStoneOnly,
-            this.span.getAsInt(), bottom, verticalSpan, this.slice.getAsInt(), minY, maxY, palette);
+            horizontalSpan, bottom, verticalSpan, this.slice.getAsInt(), minY, maxY, palette);
         if (!current.equals(this.frame)) {
             this.renderSection(current);
             this.frame = current;

@@ -57,6 +57,7 @@ public final class LayeredGeology implements GeologySampler {
     private final Stratigraphy stratigraphy;
     private final @Nullable RegionalSequence previewSequence;
     private final @Nullable VolcanoField volcanoField;
+    private final boolean geologicalDistribution;
     private final ResolvedPalette[] regionalPalettes = new ResolvedPalette[RegionalSequence.values().length];
     private final SolidPalette[] solidPalettes = new SolidPalette[RegionalSequence.values().length];
     private final int[] paletteWeights = new int[this.regionalPalettes.length];
@@ -93,6 +94,14 @@ public final class LayeredGeology implements GeologySampler {
     LayeredGeology(long seed, int regionSize, int seaLevel, float tilt, float folding, Layers layers, float regionalBeds,
                    Stratigraphy stratigraphy, Map<RegionalSequence, RegionalPalette> palettes,
                    @Nullable RegionalSequence previewSequence, @Nullable VolcanoField volcanoField) {
+        this(seed, regionSize, seaLevel, tilt, folding, layers, regionalBeds, stratigraphy, palettes,
+            previewSequence, volcanoField, false);
+    }
+
+    LayeredGeology(long seed, int regionSize, int seaLevel, float tilt, float folding, Layers layers, float regionalBeds,
+                   Stratigraphy stratigraphy, Map<RegionalSequence, RegionalPalette> palettes,
+                   @Nullable RegionalSequence previewSequence, @Nullable VolcanoField volcanoField,
+                   boolean geologicalDistribution) {
         this.seed = stratigraphy == Stratigraphy.COVER ? seed ^ COVER_SALT : seed;
         this.regionalSeed = seed;
         this.regionSize = Math.max(64, regionSize);
@@ -108,6 +117,7 @@ public final class LayeredGeology implements GeologySampler {
         this.stratigraphy = stratigraphy;
         this.previewSequence = previewSequence;
         this.volcanoField = volcanoField;
+        this.geologicalDistribution = geologicalDistribution;
         java.util.Arrays.fill(this.paletteWeights, RegionalPalette.DEFAULT_WEIGHT);
         palettes.forEach((sequence, palette) -> {
             this.paletteWeights[sequence.ordinal()] = palette.weight();
@@ -123,7 +133,8 @@ public final class LayeredGeology implements GeologySampler {
     public static LayeredGeology preview(long seed, int regionSize, int seaLevel, float tilt, float folding,
                                          GeologySettings settings, RegionalSequence sequence) {
         return new LayeredGeology(seed, regionSize, seaLevel, tilt, folding, settings.layers(),
-            settings.decoration().regionalBeds(), Stratigraphy.BASEMENT, settings.regionalPalettes(), sequence);
+            settings.decoration().regionalBeds(), Stratigraphy.BASEMENT, settings.regionalPalettes(), sequence,
+            null, settings.geologicalDistribution());
     }
 
     @Override
@@ -1341,11 +1352,15 @@ public final class LayeredGeology implements GeologySampler {
                     RegionalSequence seq = vgrid.sequences[site];
                     if (seq == null) {
                         if (this.previewSequence == null) {
-                            double sx = vgrid.sx[site] * this.regionSize;
-                            double sz = vgrid.sz[site] * this.regionSize;
-                            // Classify the province at its site, independent of which column is being sampled.
-                            double activity = magmaticActivity(this.regionalSeed, sx, sz);
-                            seq = RegionalSequence.forProvince(province, this.stratigraphy == Stratigraphy.BASEMENT, activity, this.paletteWeights);
+                            double activity = 0.0;
+                            if (this.geologicalDistribution) {
+                                double sx = vgrid.sx[site] * this.regionSize;
+                                double sz = vgrid.sz[site] * this.regionSize;
+                                // Classify the province at its site, independent of which column is being sampled.
+                                activity = magmaticActivity(this.regionalSeed, sx, sz);
+                            }
+                            seq = RegionalSequence.forProvince(province, this.stratigraphy == Stratigraphy.BASEMENT,
+                                activity, this.paletteWeights, this.geologicalDistribution);
                         } else {
                             seq = this.previewSequence;
                         }

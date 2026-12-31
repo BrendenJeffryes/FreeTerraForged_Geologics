@@ -104,6 +104,12 @@ public enum RegionalSequence implements StringRepresentable {
     private static final RegionalSequence[] CRYSTALLINE = {BANDED_GNEISS, MIGMATITE};
     private static final RegionalSequence[] VOLCANIC = {VOLCANIC_ARC, BASALT_AND_ASH};
     private static final RegionalSequence[] SOLID_STONE = {WHITE_STONE, RED_BROWN_STONE, GRAY_STONE};
+    private static final RegionalSequence[] ALL_REGIONAL = {
+        CARBONATE_SHELF, RED_BEDS, DELTA_PLAIN,
+        BANDED_GNEISS, MIGMATITE,
+        VOLCANIC_ARC, BASALT_AND_ASH,
+        WHITE_STONE, RED_BROWN_STONE, GRAY_STONE
+    };
     public static final Codec<RegionalSequence> CODEC = StringRepresentable.fromEnum(RegionalSequence::values);
 
     static {
@@ -161,13 +167,31 @@ public enum RegionalSequence implements StringRepresentable {
         return false;
     }
 
+    public static boolean hasRegionalPalette(Map<RegionalSequence, RegionalPalette> palettes,
+                                             @Nullable RegionalSequence excluded) {
+        for (var sequence : ALL_REGIONAL) {
+            if (sequence != excluded && palettes.getOrDefault(sequence, RegionalPalette.DEFAULT).weight() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static RegionalSequence volcanicFor(long volcanoHash, int[] weights) {
         var volcanic = weighted(VOLCANIC, LayeredGeology.mix(volcanoHash + 2179), weights);
         return volcanic != null ? volcanic : VOLCANIC_ARC;
     }
 
     static RegionalSequence forProvince(long province, boolean basement, double magmaticActivity, int[] weights) {
+        return forProvince(province, basement, magmaticActivity, weights, true);
+    }
+
+    static RegionalSequence forProvince(long province, boolean basement, double magmaticActivity, int[] weights,
+                                        boolean geologicalDistribution) {
         long roll = LayeredGeology.mix(province + 2179);
+        if (!geologicalDistribution) {
+            return Objects.requireNonNull(weighted(ALL_REGIONAL, roll, weights));
+        }
         if (magmaticActivity > 0.15 && (LayeredGeology.mix(province + 631) & 1) == 0) {
             var volcanic = weighted(VOLCANIC, roll, weights);
             if (volcanic != null) return volcanic;
@@ -180,7 +204,8 @@ public enum RegionalSequence implements StringRepresentable {
             var crystalline = weighted(CRYSTALLINE, roll, weights);
             if (crystalline != null) return crystalline;
         }
-        return Objects.requireNonNull(weighted(SEDIMENTARY, roll, weights));
+        var sedimentary = weighted(SEDIMENTARY, roll, weights);
+        return sedimentary != null ? sedimentary : Objects.requireNonNull(weighted(ALL_REGIONAL, roll, weights));
     }
 
     private static @Nullable RegionalSequence weighted(RegionalSequence[] candidates, long roll, int[] weights) {

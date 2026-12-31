@@ -15,7 +15,8 @@ import java.util.Objects;
 
 /** Controls decorative rock structure. */
 public record GeologySettings(boolean unconformities, Layers layers,
-                              Decoration decoration, Map<RegionalSequence, RegionalPalette> regionalPalettes) {
+                              Decoration decoration, Map<RegionalSequence, RegionalPalette> regionalPalettes,
+                              boolean geologicalDistribution) {
     public static final Map<RegionalSequence, RegionalPalette> DEFAULT_REGIONAL_PALETTES = Map.ofEntries(
         Map.entry(RegionalSequence.CARBONATE_SHELF, new RegionalPalette(
             List.of(),
@@ -79,10 +80,10 @@ public record GeologySettings(boolean unconformities, Layers layers,
             RegionalPalette.DEFAULT_WEIGHT))
     );
     public static final GeologySettings DEFAULT = new GeologySettings(true, Layers.DEFAULT,
-        Decoration.DEFAULT, DEFAULT_REGIONAL_PALETTES);
+        Decoration.DEFAULT, DEFAULT_REGIONAL_PALETTES, false);
     public static final GeologySettings DISABLED = new GeologySettings(false, Layers.DEFAULT,
-        Decoration.NONE, Map.of());
-    private static final String SEDIMENTARY_PALETTE_REQUIRED = "At least one sedimentary palette must have a positive weight";
+        Decoration.NONE, Map.of(), false);
+    private static final String REGIONAL_PALETTE_REQUIRED = "At least one regional palette must have a positive weight";
     static final Codec<Map<RegionalSequence, RegionalPalette>> REGIONAL_PALETTES_CODEC =
         Codec.unboundedMap(Codec.STRING, RegionalPalette.CODEC)
             .flatXmap(GeologySettings::decodePalettes, GeologySettings::encodePalettes);
@@ -91,7 +92,9 @@ public record GeologySettings(boolean unconformities, Layers layers,
         Layers.CODEC.optionalFieldOf("layers", Layers.DEFAULT).forGetter(GeologySettings::layers),
         Decoration.CODEC.optionalFieldOf("decoration", Decoration.DEFAULT).forGetter(GeologySettings::decoration),
         REGIONAL_PALETTES_CODEC.optionalFieldOf("regionalPalettes", DEFAULT_REGIONAL_PALETTES)
-            .forGetter(GeologySettings::regionalPalettes)
+            .forGetter(GeologySettings::regionalPalettes),
+        Codec.BOOL.optionalFieldOf("geologicalDistribution", DEFAULT.geologicalDistribution)
+            .forGetter(GeologySettings::geologicalDistribution)
     ).apply(i, GeologySettings::new));
 
     private static List<ResourceLocation> blocks(String... names) {
@@ -106,8 +109,8 @@ public record GeologySettings(boolean unconformities, Layers layers,
         Objects.requireNonNull(layers, "layers");
         Objects.requireNonNull(decoration, "decoration");
         regionalPalettes = Map.copyOf(regionalPalettes);
-        if (!RegionalSequence.hasSedimentaryPalette(regionalPalettes, null)) {
-            throw new IllegalArgumentException(SEDIMENTARY_PALETTE_REQUIRED);
+        if (!RegionalSequence.hasRegionalPalette(regionalPalettes, null)) {
+            throw new IllegalArgumentException(REGIONAL_PALETTE_REQUIRED);
         }
     }
 
@@ -119,19 +122,24 @@ public record GeologySettings(boolean unconformities, Layers layers,
                 decoded.put(sequence, entry.getValue());
             }
         }
-        return RegionalSequence.hasSedimentaryPalette(decoded, null)
-            ? DataResult.success(Map.copyOf(decoded)) : DataResult.error(() -> SEDIMENTARY_PALETTE_REQUIRED);
+        return RegionalSequence.hasRegionalPalette(decoded, null)
+            ? DataResult.success(Map.copyOf(decoded)) : DataResult.error(() -> REGIONAL_PALETTE_REQUIRED);
     }
 
     private static DataResult<Map<String, RegionalPalette>> encodePalettes(Map<RegionalSequence, RegionalPalette> palettes) {
-        if (!RegionalSequence.hasSedimentaryPalette(palettes, null)) {
-            return DataResult.error(() -> SEDIMENTARY_PALETTE_REQUIRED);
+        if (!RegionalSequence.hasRegionalPalette(palettes, null)) {
+            return DataResult.error(() -> REGIONAL_PALETTE_REQUIRED);
         }
         var encoded = new LinkedHashMap<String, RegionalPalette>();
         for (var entry : palettes.entrySet()) {
             encoded.put(entry.getKey().getSerializedName(), entry.getValue());
         }
         return DataResult.success(encoded);
+    }
+
+    public GeologySettings(boolean unconformities, Layers layers, Decoration decoration,
+                           Map<RegionalSequence, RegionalPalette> regionalPalettes) {
+        this(unconformities, layers, decoration, regionalPalettes, false);
     }
 
     public GeologySettings(boolean unconformities) {
@@ -143,7 +151,7 @@ public record GeologySettings(boolean unconformities, Layers layers,
     }
 
     public GeologySettings(boolean unconformities, Layers layers, Decoration decoration) {
-        this(unconformities, layers, decoration, Map.of());
+        this(unconformities, layers, decoration, Map.of(), false);
     }
 
     public GeologySettings withRegionalPalette(RegionalSequence sequence, RegionalPalette palette) {
@@ -154,19 +162,23 @@ public record GeologySettings(boolean unconformities, Layers layers,
         } else {
             palettes.put(sequence, palette);
         }
-        return new GeologySettings(this.unconformities, this.layers, this.decoration, palettes);
+        return new GeologySettings(this.unconformities, this.layers, this.decoration, palettes, this.geologicalDistribution);
     }
 
     public GeologySettings withUnconformities(boolean value) {
-        return new GeologySettings(value, layers, decoration, this.regionalPalettes);
+        return new GeologySettings(value, layers, decoration, this.regionalPalettes, this.geologicalDistribution);
     }
 
     public GeologySettings withLayers(Layers value) {
-        return new GeologySettings(unconformities, value, decoration, this.regionalPalettes);
+        return new GeologySettings(unconformities, value, decoration, this.regionalPalettes, this.geologicalDistribution);
     }
 
     public GeologySettings withDecoration(Decoration value) {
-        return new GeologySettings(unconformities, layers, value, this.regionalPalettes);
+        return new GeologySettings(unconformities, layers, value, this.regionalPalettes, this.geologicalDistribution);
+    }
+
+    public GeologySettings withGeologicalDistribution(boolean value) {
+        return new GeologySettings(unconformities, layers, decoration, this.regionalPalettes, value);
     }
 
     /** Zero disables each enhancement. */

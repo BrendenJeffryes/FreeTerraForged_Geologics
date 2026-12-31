@@ -14,7 +14,12 @@ class MiscellaneousSettingsTest {
         assertEquals(settings.geology, MiscellaneousSettings.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().geology);
         settings.geology = GeologySettings.DISABLED;
         assertTrue(copy.geology.unconformities());
+        assertFalse(copy.geology.geologicalDistribution());
         assertEquals(new GeologySettings(false), copy.geology.withUnconformities(false));
+        var geoDist = copy.geology.withGeologicalDistribution(true);
+        assertTrue(geoDist.geologicalDistribution());
+        var geoDistJson = GeologySettings.CODEC.encodeStart(JsonOps.INSTANCE, geoDist).getOrThrow();
+        assertEquals(geoDist, GeologySettings.CODEC.parse(JsonOps.INSTANCE, geoDistJson).getOrThrow());
         // Legacy faultThrow fields from older presets are ignored cleanly on decode.
         var geologyJson = json.getAsJsonObject("geology");
         assertFalse(geologyJson.has("faultThrow"));

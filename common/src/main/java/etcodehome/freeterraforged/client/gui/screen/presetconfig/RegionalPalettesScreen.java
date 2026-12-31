@@ -34,6 +34,7 @@ final class RegionalPalettesScreen extends Screen {
     private final Map<RegionalSequence, EnumMap<Role, String>> inputs = new EnumMap<>(RegionalSequence.class);
     private final Map<RegionalSequence, EnumSet<Role>> errors = new EnumMap<>(RegionalSequence.class);
     private RegionalSequence sequence = RegionalSequence.CARBONATE_SHELF;
+    private int zoom = 75;
     private @Nullable StrataPreview preview;
     private @Nullable Button done;
     private int contentX, editorY, rowHeight, previewX, previewY;
@@ -93,7 +94,8 @@ final class RegionalPalettesScreen extends Screen {
         this.previewX = this.contentX + editorWidth + 10;
         int previewWidth = contentWidth - editorWidth - 10;
         boolean biomeDriven = this.sequence.isBiomeDriven();
-        boolean canDisable = RegionalSequence.hasSedimentaryPalette(this.draft.miscellaneous().geology.regionalPalettes(),
+        boolean geologicalDistribution = this.draft.miscellaneous().geology.geologicalDistribution();
+        boolean canDisable = RegionalSequence.hasRegionalPalette(this.draft.miscellaneous().geology.regionalPalettes(),
             this.sequence);
         Component weightLabel = label("weight");
         var weight = new EditBox(this.font, this.previewX + previewWidth - 36, this.editorY, 36, 15, weightLabel);
@@ -109,14 +111,29 @@ final class RegionalPalettesScreen extends Screen {
             weight.setValue(Integer.toString(this.currentPalette().weight()));
             weight.setResponder(text -> this.savePalette(this.currentPalette().withWeight(
                 text.isEmpty() ? RegionalPalette.DEFAULT_WEIGHT : Integer.parseInt(text))));
-            weight.setTooltip(Tooltip.create(label(canDisable ? "weightHelp" : "weightRequired")));
+            String helpKey = !canDisable ? "weightRequired"
+                : geologicalDistribution ? "weightHelpGeological" : "weightHelp";
+            weight.setTooltip(Tooltip.create(label(helpKey)));
         }
         this.addRenderableWidget(weight);
 
         this.previewY = this.editorY + 21;
-        this.preview = this.addRenderableWidget(new StrataPreview(this.draft, this.seed, () -> 220,
+        int zoomWidth = Math.min(108, previewWidth / 2);
+        var zoomSlider = PresetWidgets.createIntSlider(this.zoom, StrataPreview.MIN_ZOOM, StrataPreview.MAX_ZOOM,
+            "freeterraforged.gui.slider.strataPreviewZoom", (slider, value) -> {
+                this.zoom = (int) slider.scaleValue(value);
+                return value;
+            });
+        zoomSlider.setX(this.previewX + previewWidth - zoomWidth);
+        zoomSlider.setY(this.previewY - 2);
+        zoomSlider.setWidth(zoomWidth);
+        zoomSlider.setHeight(15);
+        this.addRenderableWidget(zoomSlider);
+
+        int previewTop = this.previewY + 16;
+        this.preview = this.addRenderableWidget(new StrataPreview(this.draft, this.seed, () -> this.zoom,
             () -> this.draft.world().properties.seaLevel + 24, () -> 0, () -> this.sequence,
-            this.previewX, this.previewY + 11, previewWidth, Math.max(12, Math.min(previewWidth * 2 / 3, footerY - this.previewY - 16))));
+            this.previewX, previewTop, previewWidth, Math.max(12, Math.min(previewWidth * 2 / 3, footerY - previewTop - 5))));
 
         int center = this.width / 2;
         this.addRenderableWidget(Button.builder(label("reset"), button -> {
@@ -215,7 +232,7 @@ final class RegionalPalettesScreen extends Screen {
                 0xE0E0E0);
         }
         graphics.drawString(this.font, label("weight"), this.previewX, this.editorY + 3, 0xE0E0E0);
-        graphics.drawString(this.font, label("preview"), this.previewX, this.previewY, 0xE0E0E0);
+        graphics.drawString(this.font, label("preview"), this.previewX, this.previewY + 2, 0xE0E0E0);
     }
 
     @Override
