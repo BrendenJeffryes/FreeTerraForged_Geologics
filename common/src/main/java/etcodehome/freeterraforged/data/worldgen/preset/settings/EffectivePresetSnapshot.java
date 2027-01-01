@@ -359,6 +359,7 @@ public final class EffectivePresetSnapshot {
 		var outcropSettings = decorationSettings.outcrops();
 		JsonObject outcrops = new JsonObject();
 		outcrops.addProperty("creviceShading", outcropSettings.creviceShading());
+		outcrops.addProperty("mineralStains", outcropSettings.mineralStains());
 		decoration.add("outcrops", outcrops);
 		geology.add("decoration", decoration);
 		geology.add("regionalPalettes", GeologySettings.REGIONAL_PALETTES_CODEC

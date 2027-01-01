@@ -629,6 +629,16 @@ public final class TerraForgedChunkGenerator extends NoiseBasedChunkGenerator
 				noiseChunk,
 				optimizedRule
 		);
+		if ((Object) randomState instanceof FTFRandomState ftfRandomState) {
+			GeneratorContext genCtx = ftfRandomState.generatorContext();
+			if (genCtx != null
+					&& genCtx.preset.miscellaneous().strataDecorator
+					&& genCtx.preset.miscellaneous().structuredStrata) {
+				etcodehome.freeterraforged.world.worldgen.surface.rule.GeologicalSurfaceRules.applyChunkGeology(
+						chunk, biomeManager, genCtx, randomState.surfaceSystem()
+				);
+			}
+		}
 	}
 
 	@Override

@@ -51,6 +51,38 @@ public interface IPalettedContainerBulk {
 	);
 
 	/**
+	 * Replaces every rock block matching {@code stone}, optionally {@code deepslate} (at
+	 * {@code y <= deepslateMaxY} when {@code !oreCompatibleOnly}), and optionally
+	 * {@code extraTargetPredicate} (when {@code replaceExtra}) in the vertical column slice
+	 * {@code [secBottom..secTop]} at {@code (lx, lz)} using descending run-length spans.
+	 * Builds a per-section 64-bit palette-ID mask once per palette resize so multi-target
+	 * sections (y=0..15 stone/deepslate transition and Badlands terracotta bands) execute at
+	 * raw bit-storage speed with zero per-block {@code PalettedContainer.get}/{@code idFor}.
+	 */
+	int freeterraforged$replaceColumnSpansMulti(
+			int lx,
+			int lz,
+			int secTop,
+			int secBottom,
+			int secBaseY,
+			BlockState stone,
+			BlockState deepslate,
+			int deepslateMaxY,
+			boolean oreCompatibleOnly,
+			boolean replaceExtra,
+			java.util.function.Predicate<BlockState> extraTargetPredicate,
+			int[] spanTopY,
+			int[] spanBottomY,
+			BlockState[] spanStates,
+			int spanCount,
+			int spanIdx,
+			Object[] palOwner,
+			BlockState[] palKeys,
+			int[] palIds,
+			long[] palTargetMask
+	);
+
+	/**
 	 * Writes {@code replacement} at {@code (lx, ly, lz)} directly into bit storage using the same
 	 * per-section palette-ID cache as {@link #freeterraforged$replaceColumnSpans}, bypassing
 	 * repeated palette scans and old-state decodes on non-fast-path plain rock replacements.

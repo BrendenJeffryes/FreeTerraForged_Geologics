@@ -70,7 +70,7 @@ final class RegionalPalettesScreen extends Screen {
 
         int footerY = this.height - 24;
         this.editorY = 80;
-        this.rowHeight = Math.min(28, Math.max(24, (footerY - this.editorY - 4) / Role.values().length));
+        this.rowHeight = Math.min(26, Math.max(21, (footerY - this.editorY - 4) / Role.values().length));
         int editorWidth = contentWidth / 2;
         int addWidth = 46;
         var fields = this.inputs.computeIfAbsent(this.sequence, ignored -> new EnumMap<>(Role.class));
@@ -82,6 +82,8 @@ final class RegionalPalettesScreen extends Screen {
                 field.setHint(label("shadingHint"));
             } else if (role == Role.HIGHLIGHT) {
                 field.setHint(label("highlightHint"));
+            } else if (role == Role.STAIN) {
+                field.setHint(label("stainHint"));
             }
             field.setValue(fields.computeIfAbsent(role, this::currentText));
             field.setResponder(text -> this.updateRole(role, field, text));
@@ -208,6 +210,7 @@ final class RegionalPalettesScreen extends Screen {
         String tooltipKey = switch (role) {
             case SHADING -> "shadingInput";
             case HIGHLIGHT -> "highlightInput";
+            case STAIN -> "stainInput";
             default -> "input";
         };
         field.setTooltip(invalid ? Tooltip.create(label("invalid"))

@@ -64,6 +64,11 @@ public final class OutcropDecoration {
         return this.shading != null && this.settings.creviceShading() > 0;
     }
 
+    /** True when secondary hue washes / mineral stains (Technique D) are active. */
+    public boolean hasStains() {
+        return this.shading != null && this.settings.mineralStains() > 0;
+    }
+
     /** Fast O(1) pre-check before sampling bedrock bedding for custom shading block detection. */
     public boolean couldBeShadingBlock(BlockState state, boolean oreCompatibleOnly) {
         return this.shading != null && this.shading.couldBeCustomShadingBlock(state, oreCompatibleOnly);
@@ -116,6 +121,7 @@ public final class OutcropDecoration {
         double lipConvexity = 0;
         double maxRel = Math.max(0, Math.max(Math.max(west, east), Math.max(north, south)));
         double minCardinal = Math.min(Math.min(west, east), Math.min(north, south));
+        double minNeighborRel = minCardinal;
         int westY = surfaceY + (int) Math.round(west);
         int eastY = surfaceY + (int) Math.round(east);
         int northY = surfaceY + (int) Math.round(north);
@@ -129,6 +135,7 @@ public final class OutcropDecoration {
         boolean finiteDiag = Double.isFinite(nw + ne + sw + se);
         if (finiteDiag) {
             maxRel = Math.max(maxRel, Math.max(Math.max(nw, ne), Math.max(sw, se)));
+            minNeighborRel = Math.min(minNeighborRel, Math.min(Math.min(nw, ne), Math.min(sw, se)));
             if (minCardinal <= -3) {
                 crevices = new ArrayList<>(4);
                 addCrevice(crevices, west, nw, sw, surfaceY);
@@ -176,7 +183,8 @@ public final class OutcropDecoration {
             // separates two-sided ridgelines/peaks, horizontal convex ribs & concave gullies,
             // and upper cliff-lip / toe-of-slope profile curvature without leaking onto flat sheer mid-walls.
             int exposedDrop = Math.max(0, surfaceY - lowestY);
-            double[] curv = new double[5]; // [planConc, profConc, planConv, ridgeConv, lipConv]
+            double[] curv = new double[6]; // [planConc, profConc, planConv, ridgeConv, lipConv, minRel]
+            curv[5] = minNeighborRel;
             accumulateCurvature(curv, west, east, north, south, nw, ne, sw, se, 1, 0.75, exposedDrop);
             sampleScaleCurvature(curv, cells, x, z, localX, localZ, terrainScale, center, 3, 1.0, exposedDrop);
             sampleScaleCurvature(curv, cells, x, z, localX, localZ, terrainScale, center, 6, 1.0, exposedDrop);
@@ -185,6 +193,11 @@ public final class OutcropDecoration {
             planConvexity = curv[2];
             ridgeConvexity = curv[3];
             lipConvexity = curv[4];
+            minNeighborRel = curv[5];
+        }
+        int localBaseY = surfaceY + (int) Math.round(Math.min(0.0, minNeighborRel));
+        if (Double.isFinite(groundDist)) {
+            localBaseY = Math.min(localBaseY, groundY);
         }
         if (waterContactY == Integer.MIN_VALUE && this.waterLevel > Integer.MIN_VALUE && lowestY <= this.waterLevel) {
             waterContactY = this.waterLevel;
@@ -193,7 +206,7 @@ public final class OutcropDecoration {
         double erosionWeight = Math.clamp(carvedBlocks / 5.0, 0.0, 1.0);
 
         return new Column(x, z, surfaceY, west, east, north, south, crevices, groundDist, groundY, faceHeight,
-            roundness, waterContactY, planConcavity, profConcavity, planConvexity, ridgeConvexity, lipConvexity,
+            roundness, waterContactY, localBaseY, planConcavity, profConcavity, planConvexity, ridgeConvexity, lipConvexity,
             erosionWeight, mesaWeight);
     }
 
@@ -213,6 +226,10 @@ public final class OutcropDecoration {
         double se = sampleRelHeight(cells, wx + radius, wz + radius, localX + radius, localZ + radius, terrainScale, center);
         if (!Double.isFinite(w + e + n + s + nw + ne + sw + se)) {
             return;
+        }
+        double minScaleRel = Math.min(Math.min(Math.min(w, e), Math.min(n, s)), Math.min(Math.min(nw, ne), Math.min(sw, se)));
+        if (minScaleRel < out[5]) {
+            out[5] = minScaleRel;
         }
         accumulateCurvature(out, w, e, n, s, nw, ne, sw, se, radius, weight, exposedDrop);
     }
@@ -453,24 +470,32 @@ public final class OutcropDecoration {
         return coverage > dither;
     }
 
+    private static double smoothstep(double edge0, double edge1, double value) {
+        double t = Math.clamp((value - edge0) / (edge1 - edge0), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
     public final class Column {
         private final int x, z, surfaceY, lowestY;
         private final List<Crevice> crevices;
         private final double groundDist, faceHeight, roundness;
         private final int groundY;
         private final int waterContactY;
+        private final int localBaseY;
         private final double planConcavity, profConcavity, planConvexity, ridgeConvexity, lipConvexity;
         private final double erosionWeight;
         private final float mesaWeight;
 
         Column(int x, int z, int surfaceY, double west, double east, double north, double south) {
             this(x, z, surfaceY, west, east, north, south, List.of(), Double.POSITIVE_INFINITY, Integer.MIN_VALUE,
-                0, 0, Integer.MIN_VALUE, 0, 0, 0, 0, 0, 0, 0);
+                0, 0, Integer.MIN_VALUE, surfaceY + (int) Math.round(Math.min(0.0,
+                    Math.min(Math.min(west, east), Math.min(north, south)))),
+                0, 0, 0, 0, 0, 0, 0);
         }
 
         private Column(int x, int z, int surfaceY, double west, double east, double north, double south,
                        List<Crevice> crevices, double groundDist, int groundY, double faceHeight, double roundness,
-                       int waterContactY, double planConcavity, double profConcavity, double planConvexity,
+                       int waterContactY, int localBaseY, double planConcavity, double profConcavity, double planConvexity,
                        double ridgeConvexity, double lipConvexity, double erosionWeight, float mesaWeight) {
             this.x = x;
             this.z = z;
@@ -486,6 +511,7 @@ public final class OutcropDecoration {
             this.faceHeight = faceHeight;
             this.roundness = roundness;
             this.waterContactY = waterContactY;
+            this.localBaseY = localBaseY;
             this.planConcavity = planConcavity;
             this.profConcavity = profConcavity;
             this.planConvexity = planConvexity;
@@ -500,96 +526,170 @@ public final class OutcropDecoration {
                 || rock.is(Blocks.GRAVEL) || rock.is(Blocks.PACKED_MUD)) return rock;
 
             double intensity = settings.creviceShading();
-            if (intensity <= 0) return rock;
+            double stainIntensity = settings.mineralStains();
+            if (intensity <= 0 && stainIntensity <= 0) return rock;
 
-            // Actual crevices, ground/waterline/cliff-foot AO, concave/eroded gullies, and convex rib/ridge/lip highlights.
-            double creviceDark = 0;
-            if (y > this.lowestY && !this.crevices.isEmpty()) {
-                double creviceStrength = 0;
-                for (Crevice crevice : this.crevices) {
-                    creviceStrength = Math.max(creviceStrength, crevice.strength(y));
-                }
-                if (creviceStrength > 0) {
-                    double continuity = 0.76 + 0.38 * LayeredGeology.noise(seed + 3019, (this.x + 0.63 * this.z) / 11, y / 8.0);
-                    creviceDark = Math.min(1.0, creviceStrength * continuity);
-                }
-            }
+            BlockState result = rock;
+            Bedding cachedBed = null;
+            boolean bedLoaded = false;
 
-            double baseAO = 0;
-            if (Double.isFinite(this.groundDist)) {
-                double baseStrength = baseContactStrength(this.groundDist, y - this.groundY, this.faceHeight, this.roundness);
-                if (baseStrength > 0) {
+            if (intensity > 0) {
+                // Actual crevices, ground/waterline/cliff-foot AO, concave/eroded gullies, and convex rib/ridge/lip highlights.
+                double creviceDark = 0;
+                if (y > this.lowestY && !this.crevices.isEmpty()) {
+                    double creviceStrength = 0;
+                    for (Crevice crevice : this.crevices) {
+                        creviceStrength = Math.max(creviceStrength, crevice.strength(y));
+                    }
+                    if (creviceStrength > 0) {
+                        double continuity = 0.76 + 0.38 * LayeredGeology.noise(seed + 3019, (this.x + 0.63 * this.z) / 11, y / 8.0);
+                        creviceDark = Math.min(1.0, creviceStrength * continuity);
+                    }
+                }
+
+                double baseAO = 0;
+                if (Double.isFinite(this.groundDist)) {
+                    double baseStrength = baseContactStrength(this.groundDist, y - this.groundY, this.faceHeight, this.roundness);
+                    if (baseStrength > 0) {
+                        double softContinuity = 0.92 + 0.08 * LayeredGeology.noise(seed + 3083, (this.x - 0.51 * this.z) / 13, y / 7.0);
+                        baseAO = Math.min(1.0, baseStrength * softContinuity);
+                    }
+                }
+                int exposedDrop = this.surfaceY - this.lowestY;
+                if (exposedDrop >= 5 && y > this.lowestY && y <= this.lowestY + 3) {
+                    double dyFoot = y - this.lowestY;
+                    double footHeight = Math.clamp((exposedDrop - 4.0) / 8.0, 0.0, 1.0);
+                    double footFalloff = Math.clamp(1.0 - (dyFoot - 1.0) / 2.5, 0.0, 1.0);
                     double softContinuity = 0.92 + 0.08 * LayeredGeology.noise(seed + 3083, (this.x - 0.51 * this.z) / 13, y / 7.0);
-                    baseAO = Math.min(1.0, baseStrength * softContinuity);
+                    baseAO = Math.max(baseAO, 0.58 * footHeight * footFalloff * softContinuity);
+                }
+
+                double waterAO = 0;
+                if (this.waterContactY > Integer.MIN_VALUE) {
+                    int dyWater = y - this.waterContactY;
+                    if (dyWater >= -1 && dyWater < 6) {
+                        double damp = Math.clamp(1.0 - (dyWater + 0.5) / 6.0, 0.0, 1.0);
+                        double waterNoise = 0.85 + 0.15 * LayeredGeology.noise(seed + 4447L, this.x / 7.0, this.z / 7.0);
+                        waterAO = 0.82 * damp * damp * waterNoise;
+                    }
+                }
+
+                double concaveDark = Math.max(this.planConcavity * 0.78, this.erosionWeight * 0.52);
+                if (this.profConcavity > 0 && y <= this.lowestY + 3) {
+                    double toeFalloff = Math.clamp(1.0 - (y - this.lowestY) / 4.0, 0.0, 1.0);
+                    concaveDark = Math.max(concaveDark, this.profConcavity * 0.45 * toeFalloff);
+                }
+
+                double ridgeBright = this.ridgeConvexity * 0.92;
+                double ribBright = this.planConvexity * 0.86;
+                double lipBright = 0;
+                if (this.lipConvexity > 0 && this.surfaceY - y < 3) {
+                    double lipFalloff = Math.clamp(1.0 - (this.surfaceY - y) / 3.0, 0.0, 1.0);
+                    lipBright = this.lipConvexity * 0.72 * lipFalloff;
+                }
+
+                double hardAO = Math.max(creviceDark, Math.max(baseAO, waterAO));
+                double dark = Math.max(hardAO, concaveDark);
+                double bright = Math.max(ridgeBright, Math.max(ribBright, lipBright));
+                if (dark > 0 || bright > 0) {
+                    double brush = hardAO > 0.25 ? 0.0
+                        : 0.14 * noise3D(seed + 4337L, this.x / 3.2, y / 3.2, this.z / 3.2);
+                    double ditherEdge = voxelDither(seed + 5101L, this.x, y, this.z);
+                    double ditherStop = voxelDither(seed + 5209L, this.x, y, this.z);
+
+                    double darkThreshold = 0.84 - 0.62 * intensity;
+                    double brightThreshold = 0.80 - 0.54 * intensity;
+                    double darkSignal = hardAO > 0.25 ? hardAO
+                        : (dark > 0.05 ? Math.max(0.0, dark - 0.55 * bright + brush) : 0.0);
+                    double brightSignal = hardAO > 0.25 ? 0.0
+                        : (bright > 0.05 ? Math.max(0.0, bright - 0.70 * dark + brush) : 0.0);
+
+                    double darkOut = ditherPasses(darkSignal, darkThreshold, 0.08, 0.24, ditherEdge)
+                        ? Math.min(1.0, darkSignal) * intensity : 0.0;
+                    double brightOut = hardAO <= 0.25 && ditherPasses(brightSignal, brightThreshold, 0.10, 0.28, ditherEdge)
+                        ? Math.clamp((brightSignal - (brightThreshold - 0.10)) / Math.max(0.01, 1.0 - (brightThreshold - 0.10)), 0.08, 1.0) * intensity
+                        : 0.0;
+
+                    if (darkOut > 0 && darkOut >= brightOut) {
+                        cachedBed = bedrock.bedding(this.x, y, this.z, this.mesaWeight);
+                        bedLoaded = true;
+                        if (cachedBed != null && cachedBed.sequence() != null) {
+                            result = shading.shade(rock, cachedBed.sequence(), darkOut, oreCompatibleOnly, ditherStop);
+                        }
+                    } else if (brightOut > 0) {
+                        cachedBed = bedrock.bedding(this.x, y, this.z, this.mesaWeight);
+                        bedLoaded = true;
+                        if (cachedBed != null && cachedBed.sequence() != null) {
+                            result = shading.brighten(rock, cachedBed.sequence(), brightOut, oreCompatibleOnly, ditherStop);
+                        }
+                    }
                 }
             }
+
+            if (stainIntensity > 0) {
+                result = this.applyMineralStain(y, result, stainIntensity, oreCompatibleOnly, cachedBed, bedLoaded);
+            }
+            return result;
+        }
+
+        private BlockState applyMineralStain(int y, BlockState rock, double stainIntensity, boolean oreCompatibleOnly,
+                                             @Nullable Bedding cachedBed, boolean bedLoaded) {
+            double heightAboveBase = y - this.localBaseY;
+            double depthBelowLip = this.surfaceY - y;
+            int localRelief = this.surfaceY - this.localBaseY;
             int exposedDrop = this.surfaceY - this.lowestY;
-            if (exposedDrop >= 5 && y > this.lowestY && y <= this.lowestY + 3) {
-                double dyFoot = y - this.lowestY;
-                double footHeight = Math.clamp((exposedDrop - 4.0) / 8.0, 0.0, 1.0);
-                double footFalloff = Math.clamp(1.0 - (dyFoot - 1.0) / 2.5, 0.0, 1.0);
-                double softContinuity = 0.92 + 0.08 * LayeredGeology.noise(seed + 3083, (this.x - 0.51 * this.z) / 13, y / 7.0);
-                baseAO = Math.max(baseAO, 0.58 * footHeight * footFalloff * softContinuity);
+
+            // 1. Lower-flank mineral bloom: strong near the base of a rock mass, fading up through height 20.
+            double flankMask = 0.0;
+            if (localRelief >= 4 && heightAboveBase >= 0.0 && heightAboveBase < 20.0) {
+                double flankGeo = smoothstep(20.0, 2.0, heightAboveBase);
+                double nBroad = 0.5 + 0.5 * noise3D(seed + 6101L, this.x / 18.0, y / 14.0, this.z / 18.0);
+                double nDetail = 0.5 + 0.5 * noise3D(seed + 6133L, this.x / 6.5, y / 6.5, this.z / 6.5);
+                double patch = smoothstep(0.32, 0.78, 0.72 * nBroad + 0.28 * nDetail);
+                flankMask = flankGeo * patch * stainIntensity;
             }
 
-            double waterAO = 0;
-            if (this.waterContactY > Integer.MIN_VALUE) {
-                int dyWater = y - this.waterContactY;
-                if (dyWater >= -1 && dyWater < 6) {
-                    double damp = Math.clamp(1.0 - (dyWater + 0.5) / 6.0, 0.0, 1.0);
-                    double waterNoise = 0.85 + 0.15 * LayeredGeology.noise(seed + 4447L, this.x / 7.0, this.z / 7.0);
-                    waterAO = 0.82 * damp * damp * waterNoise;
-                }
+            // 2. Crest / crown highlight wash: hugs convex ridges, peaks, and sunny upper shoulders.
+            double crownMask = 0.0;
+            double convexity = Math.max(this.ridgeConvexity, Math.max(this.planConvexity * 0.85, this.lipConvexity * 0.75));
+            if (convexity > 0.05 && heightAboveBase > 6.0) {
+                double crownGeo = convexity * smoothstep(6.0, 22.0, heightAboveBase);
+                double nCrown = 0.5 + 0.5 * noise3D(seed + 6203L, this.x / 15.0, y / 13.0, this.z / 15.0);
+                double patch = smoothstep(0.28, 0.74, nCrown);
+                crownMask = crownGeo * patch * stainIntensity;
             }
 
-            double concaveDark = Math.max(this.planConcavity * 0.78, this.erosionWeight * 0.52);
-            if (this.profConcavity > 0 && y <= this.lowestY + 3) {
-                double toeFalloff = Math.clamp(1.0 - (y - this.lowestY) / 4.0, 0.0, 1.0);
-                concaveDark = Math.max(concaveDark, this.profConcavity * 0.45 * toeFalloff);
+            // 3. Ledge rust / moss bleed: vertically stretched stains dripping down from cliff lips and ledges.
+            double ledgeMask = 0.0;
+            if (exposedDrop >= 3 && depthBelowLip >= 0.0 && depthBelowLip < 6.0) {
+                double ledgeGeo = smoothstep(6.0, 0.0, depthBelowLip);
+                double nDrip = 0.5 + 0.5 * noise3D(seed + 6311L, this.x / 5.5, y / 12.0, this.z / 5.5);
+                double patch = smoothstep(0.38, 0.80, nDrip);
+                ledgeMask = ledgeGeo * patch * stainIntensity;
             }
 
-            double ridgeBright = this.ridgeConvexity * 0.92;
-            double ribBright = this.planConvexity * 0.86;
-            double lipBright = 0;
-            if (this.lipConvexity > 0 && this.surfaceY - y < 3) {
-                double lipFalloff = Math.clamp(1.0 - (this.surfaceY - y) / 3.0, 0.0, 1.0);
-                lipBright = this.lipConvexity * 0.72 * lipFalloff;
+            CreviceShading.StainKind kind = null;
+            double mask = 0.0;
+            if (flankMask > mask) {
+                mask = flankMask;
+                kind = CreviceShading.StainKind.LOWER_FLANK;
             }
-
-            double hardAO = Math.max(creviceDark, Math.max(baseAO, waterAO));
-            double dark = Math.max(hardAO, concaveDark);
-            double bright = Math.max(ridgeBright, Math.max(ribBright, lipBright));
-            if (dark <= 0 && bright <= 0) return rock;
-
-            double brush = hardAO > 0.25 ? 0.0
-                : 0.14 * noise3D(seed + 4337L, this.x / 3.2, y / 3.2, this.z / 3.2);
-            double ditherEdge = voxelDither(seed + 5101L, this.x, y, this.z);
-            double ditherStop = voxelDither(seed + 5209L, this.x, y, this.z);
-
-            double darkThreshold = 0.84 - 0.62 * intensity;
-            double brightThreshold = 0.80 - 0.54 * intensity;
-            double darkSignal = hardAO > 0.25 ? hardAO
-                : (dark > 0.05 ? Math.max(0.0, dark - 0.55 * bright + brush) : 0.0);
-            double brightSignal = hardAO > 0.25 ? 0.0
-                : (bright > 0.05 ? Math.max(0.0, bright - 0.70 * dark + brush) : 0.0);
-
-            double darkOut = ditherPasses(darkSignal, darkThreshold, 0.08, 0.24, ditherEdge)
-                ? Math.min(1.0, darkSignal) * intensity : 0.0;
-            double brightOut = hardAO <= 0.25 && ditherPasses(brightSignal, brightThreshold, 0.10, 0.28, ditherEdge)
-                ? Math.clamp((brightSignal - (brightThreshold - 0.10)) / Math.max(0.01, 1.0 - (brightThreshold - 0.10)), 0.08, 1.0) * intensity
-                : 0.0;
-
-            if (darkOut > 0 && darkOut >= brightOut) {
-                Bedding bed = bedrock.bedding(this.x, y, this.z, this.mesaWeight);
-                return bed == null || bed.sequence() == null ? rock
-                    : shading.shade(rock, bed.sequence(), darkOut, oreCompatibleOnly, ditherStop);
+            if (crownMask > mask) {
+                mask = crownMask;
+                kind = CreviceShading.StainKind.CROWN;
             }
-            if (brightOut > 0) {
-                Bedding bed = bedrock.bedding(this.x, y, this.z, this.mesaWeight);
-                return bed == null || bed.sequence() == null ? rock
-                    : shading.brighten(rock, bed.sequence(), brightOut, oreCompatibleOnly, ditherStop);
+            if (ledgeMask > mask) {
+                mask = ledgeMask;
+                double styleNoise = LayeredGeology.noise(seed + 6353L, this.x / 32.0, this.z / 32.0);
+                kind = styleNoise < 0.0 ? CreviceShading.StainKind.LEDGE_MOSS : CreviceShading.StainKind.LEDGE_RUST;
             }
-            return rock;
+            if (kind == null || mask <= 0.02) return rock;
+
+            Bedding bed = bedLoaded ? cachedBed : bedrock.bedding(this.x, y, this.z, this.mesaWeight);
+            if (bed == null || bed.sequence() == null) return rock;
+            double ditherEdge = voxelDither(seed + 6421L, this.x, y, this.z);
+            double ditherStop = voxelDither(seed + 6481L, this.x, y, this.z);
+            return shading.stain(rock, bed.sequence(), kind, mask, oreCompatibleOnly, ditherEdge, ditherStop);
         }
     }
 }

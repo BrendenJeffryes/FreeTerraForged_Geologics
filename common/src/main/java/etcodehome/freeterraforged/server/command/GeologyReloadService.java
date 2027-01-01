@@ -281,6 +281,8 @@ final class GeologyReloadService {
         rocks.add(Blocks.YELLOW_TERRACOTTA);
         rocks.add(Blocks.RED_TERRACOTTA);
         rocks.add(Blocks.BLACK_TERRACOTTA);
+        rocks.add(Blocks.GREEN_TERRACOTTA);
+        rocks.add(Blocks.MOSSY_COBBLESTONE);
         rocks.add(Blocks.POLISHED_BLACKSTONE);
 
         // Include non-soil custom blocks from both old and new regional palettes.

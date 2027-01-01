@@ -26,6 +26,7 @@ import java.util.Set;
 /** Selects cliff accents darker than the whole regional sequence, or a custom light-to-dark palette gradient. */
 public final class CreviceShading {
     private static final List<Role> ROCK_ROLES = List.of(Role.PRIMARY, Role.SECONDARY, Role.CONTRAST);
+    enum StainKind { LOWER_FLANK, CROWN, LEDGE_MOSS, LEDGE_RUST }
     // Mean RGB of the vanilla 1.21.1 side textures. Several distinct rocks share a
     // map color, and calcite's map color is darker than diorite's.
     private static final Map<Block, Integer> ROCK_COLORS = Map.ofEntries(
@@ -83,6 +84,42 @@ public final class CreviceShading {
         Blocks.WHITE_TERRACOTTA, Blocks.DIORITE, Blocks.SANDSTONE, Blocks.CALCITE, Blocks.SMOOTH_QUARTZ).stream()
         .map(block -> Tone.fromRgb(block.defaultBlockState(), ROCK_COLORS.get(block))).toList();
     private static final Map<Block, Tone> ROCK_TONES = buildRockTones();
+    private static final StainRamp RUST_CRIMSON_RAMP = buildStainRamp(
+        List.of(Blocks.GRAY_TERRACOTTA, Blocks.BROWN_TERRACOTTA, Blocks.RED_TERRACOTTA,
+            Blocks.TERRACOTTA, Blocks.GRANITE, Blocks.WHITE_TERRACOTTA),
+        Blocks.LIGHT_GRAY_TERRACOTTA);
+    private static final StainRamp OCHRE_CROWN_RAMP = buildStainRamp(
+        List.of(Blocks.BROWN_TERRACOTTA, Blocks.ORANGE_TERRACOTTA, Blocks.PACKED_MUD,
+            Blocks.YELLOW_TERRACOTTA, Blocks.SANDSTONE),
+        Blocks.DRIPSTONE_BLOCK);
+    private static final StainRamp MOSS_LEDGE_RAMP = buildStainRamp(
+        List.of(Blocks.GREEN_TERRACOTTA, Blocks.TUFF, Blocks.MOSSY_COBBLESTONE),
+        Blocks.MOSSY_COBBLESTONE);
+    private static final StainRamp TRAVERTINE_WARM_RAMP = buildStainRamp(
+        List.of(Blocks.DRIPSTONE_BLOCK, Blocks.PACKED_MUD, Blocks.YELLOW_TERRACOTTA,
+            Blocks.WHITE_TERRACOTTA, Blocks.SANDSTONE),
+        Blocks.WHITE_TERRACOTTA);
+    private static final StainRamp UMBER_FLANK_RAMP = buildStainRamp(
+        List.of(Blocks.GRAY_TERRACOTTA, Blocks.BROWN_TERRACOTTA, Blocks.RED_TERRACOTTA,
+            Blocks.ORANGE_TERRACOTTA, Blocks.TERRACOTTA),
+        Blocks.DRIPSTONE_BLOCK);
+    private static final StainRamp ORE_WARM_RAMP = buildStainRamp(
+        List.of(Blocks.DEEPSLATE, Blocks.TUFF, Blocks.GRANITE, Blocks.DIORITE),
+        Blocks.GRANITE);
+    private static final StainRamp ORE_CROWN_RAMP = buildStainRamp(
+        List.of(Blocks.TUFF, Blocks.ANDESITE, Blocks.DIORITE),
+        Blocks.ANDESITE);
+
+    private static StainRamp buildStainRamp(List<Block> blocks, @Nullable Block bridge) {
+        List<Tone> tones = new ArrayList<>(blocks.size());
+        for (Block block : blocks) {
+            Tone tone = Tone.of(block.defaultBlockState());
+            if (tone != null) tones.add(tone);
+        }
+        tones.sort(Comparator.comparingDouble(Tone::brightness));
+        Tone bridgeTone = bridge == null ? null : Tone.of(bridge.defaultBlockState());
+        return new StainRamp(List.copyOf(tones), bridgeTone);
+    }
 
     private static Map<Block, Tone> buildRockTones() {
         Map<Block, Tone> tones = new IdentityHashMap<>(ROCK_COLORS.size() * 2);
@@ -103,6 +140,8 @@ public final class CreviceShading {
     private final Map<RegionalSequence, List<Tone>> customOreShading = new EnumMap<>(RegionalSequence.class);
     private final Map<RegionalSequence, List<Tone>> customFullHighlights = new EnumMap<>(RegionalSequence.class);
     private final Map<RegionalSequence, List<Tone>> customOreHighlights = new EnumMap<>(RegionalSequence.class);
+    private final Map<RegionalSequence, @Nullable StainRamp> customFullStains = new EnumMap<>(RegionalSequence.class);
+    private final Map<RegionalSequence, @Nullable StainRamp> customOreStains = new EnumMap<>(RegionalSequence.class);
     private final Set<Block> anyCustomFullShading = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Block> anyCustomOreShading = Collections.newSetFromMap(new IdentityHashMap<>());
 
@@ -121,6 +160,10 @@ public final class CreviceShading {
             this.customOreShading.put(sequence, oreCustom);
             this.customFullHighlights.put(sequence, customTones(palette.highlights(), Role.HIGHLIGHT, false, false));
             this.customOreHighlights.put(sequence, customTones(palette.highlights(), Role.HIGHLIGHT, true, false));
+            List<Tone> fullStains = customTones(palette.stains(), Role.STAIN, false, false);
+            List<Tone> oreStains = customTones(palette.stains(), Role.STAIN, true, false);
+            this.customFullStains.put(sequence, fullStains.isEmpty() ? null : new StainRamp(fullStains, null));
+            this.customOreStains.put(sequence, oreStains.isEmpty() ? null : new StainRamp(oreStains, null));
             for (Tone tone : fullCustom) {
                 this.anyCustomFullShading.add(tone.block().getBlock());
             }
@@ -218,6 +261,93 @@ public final class CreviceShading {
         }
         return best;
     }
+
+    /**
+     * Applies a 2D luminance-preserving hue wash / mineral stain across {@code mask in [0, 1]}.
+     * Preserves the host block's luminance (dark shadow stays dark, bright highlight stays bright)
+     * while cross-fading smoothly through an optional bridge block using 3D dithering.
+     */
+    BlockState stain(BlockState rock, RegionalSequence sequence, StainKind kind, double mask,
+                     boolean oreCompatibleOnly, double ditherEdge, double ditherStop) {
+        if (mask <= 0) return rock;
+        StainRamp ramp = (oreCompatibleOnly ? this.customOreStains : this.customFullStains).get(sequence);
+        if (ramp == null) {
+            ramp = defaultStainRamp(sequence, kind, oreCompatibleOnly);
+        }
+        if (ramp == null || ramp.tones().isEmpty()) return rock;
+
+        Tone original = Tone.of(rock);
+        double targetL = original != null ? original.brightness() : 126.0;
+        BlockState targetBlock = pickLuminanceMatched(ramp.tones(), targetL, ditherStop);
+        if (targetBlock.is(rock.getBlock())) return rock;
+
+        double m = Math.clamp(mask, 0.0, 1.0);
+        Tone bridge = ramp.bridge();
+        if (bridge != null
+                && !bridge.block().is(rock.getBlock())
+                && !bridge.block().is(targetBlock.getBlock())
+                && Math.abs(bridge.brightness() - targetL) <= 45.0
+                && (!oreCompatibleOnly || bridge.block().is(BlockTags.STONE_ORE_REPLACEABLES))) {
+            if (m <= 0.50) {
+                double t = smoothstep01(m * 2.0);
+                return t > ditherEdge ? bridge.block() : rock;
+            }
+            double t = smoothstep01((m - 0.50) * 2.0);
+            return t > ditherEdge ? targetBlock : bridge.block();
+        }
+        double t = smoothstep01(m);
+        return t > ditherEdge ? targetBlock : rock;
+    }
+
+    private static @Nullable StainRamp defaultStainRamp(RegionalSequence sequence, StainKind kind, boolean oreCompatibleOnly) {
+        if (oreCompatibleOnly) {
+            return kind == StainKind.CROWN ? ORE_CROWN_RAMP : ORE_WARM_RAMP;
+        }
+        return switch (sequence) {
+            case WHITE_STONE, CARBONATE_SHELF -> switch (kind) {
+                case LOWER_FLANK, LEDGE_RUST -> TRAVERTINE_WARM_RAMP;
+                case CROWN -> OCHRE_CROWN_RAMP;
+                case LEDGE_MOSS -> MOSS_LEDGE_RAMP;
+            };
+            case RED_BEDS, RED_BROWN_STONE, MESA -> switch (kind) {
+                case LOWER_FLANK, LEDGE_RUST -> UMBER_FLANK_RAMP;
+                case CROWN -> OCHRE_CROWN_RAMP;
+                case LEDGE_MOSS -> MOSS_LEDGE_RAMP;
+            };
+            default -> switch (kind) {
+                case LOWER_FLANK, LEDGE_RUST -> RUST_CRIMSON_RAMP;
+                case CROWN -> OCHRE_CROWN_RAMP;
+                case LEDGE_MOSS -> MOSS_LEDGE_RAMP;
+            };
+        };
+    }
+
+    private static BlockState pickLuminanceMatched(List<Tone> tones, double targetL, double ditherStop) {
+        int size = tones.size();
+        if (size == 1 || targetL <= tones.get(0).brightness()) {
+            return tones.get(0).block();
+        }
+        if (targetL >= tones.get(size - 1).brightness()) {
+            return tones.get(size - 1).block();
+        }
+        for (int i = 0; i < size - 1; i++) {
+            Tone lo = tones.get(i);
+            Tone hi = tones.get(i + 1);
+            if (targetL <= hi.brightness()) {
+                double span = hi.brightness() - lo.brightness();
+                double frac = span <= 1e-6 ? 0.5 : (targetL - lo.brightness()) / span;
+                return frac > ditherStop ? hi.block() : lo.block();
+            }
+        }
+        return tones.get(size - 1).block();
+    }
+
+    private static double smoothstep01(double t) {
+        double c = Math.clamp(t, 0.0, 1.0);
+        return c * c * (3.0 - 2.0 * c);
+    }
+
+    private record StainRamp(List<Tone> tones, @Nullable Tone bridge) {}
 
     private static double highlightScore(Tone tone, double minL, double maxL, double targetL,
                                          double targetCr, double targetCg, double targetCb,

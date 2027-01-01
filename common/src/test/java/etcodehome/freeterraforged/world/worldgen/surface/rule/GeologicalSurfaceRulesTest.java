@@ -176,11 +176,16 @@ class GeologicalSurfaceRulesTest {
         var structured = new StrataRule(FTFCommon.location("test"), selector, List.of(), 1, true, Optional.of(biome));
         var legacy = new StrataRule(FTFCommon.location("test"), selector, List.of(), 1);
 
+        assertTrue(FastStrataSequenceRule.hasStructuredGeology(structured));
+        assertFalse(FastStrataSequenceRule.hasStructuredGeology(legacy));
+
         SurfaceRules.RuleSource optimizedStructured = FastStrataSequenceRule.optimize(structured);
         var source = assertInstanceOf(FastStrataSequenceRule.Source.class, optimizedStructured);
         assertSame(biome, source.base());
-        assertSame(structured, source.strata());
+        assertNull(source.strata(), "Structured strata must be stripped from SurfaceRules so GPU surface accelerators can compile the base surface rules");
         assertNotNull(source.biomePruner());
-        assertInstanceOf(FastStrataSequenceRule.Source.class, FastStrataSequenceRule.optimize(SurfaceRules.sequence(biome, legacy)));
+
+        var optimizedLegacy = assertInstanceOf(FastStrataSequenceRule.Source.class, FastStrataSequenceRule.optimize(SurfaceRules.sequence(biome, legacy)));
+        assertSame(legacy, optimizedLegacy.strata());
     }
 }

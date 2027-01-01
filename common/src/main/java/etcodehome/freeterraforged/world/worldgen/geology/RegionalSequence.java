@@ -255,7 +255,7 @@ public enum RegionalSequence implements StringRepresentable {
     }
 
     public List<RockType> defaultRocks(Role role) {
-        if (role == Role.SHADING || role == Role.HIGHLIGHT) return List.of();
+        if (role == Role.SHADING || role == Role.HIGHLIGHT || role == Role.STAIN) return List.of();
         if (role == Role.PRIMARY) return List.of(this.primaryRock());
         if (role == Role.CONTRAST && this.isSolid()) return List.of();
         var rocks = new LinkedHashSet<RockType>();

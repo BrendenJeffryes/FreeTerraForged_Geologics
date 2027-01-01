@@ -62,14 +62,18 @@ class RegionalPaletteTest {
         assertEquals(1, palette.weight());
         assertTrue(palette.shading().isEmpty());
         assertTrue(palette.highlights().isEmpty());
+        assertTrue(palette.stains().isEmpty());
         assertTrue(PALETTE.contains(id("deepslate")));
         assertEquals(List.of(id("coal_block")), palette.with(RegionalPalette.Role.SHADING, List.of(id("coal_block"))).shading());
         var withHighlights = palette.with(RegionalPalette.Role.HIGHLIGHT, List.of(id("calcite"), id("smooth_quartz")));
         assertEquals(List.of(id("calcite"), id("smooth_quartz")), withHighlights.highlights());
         assertTrue(withHighlights.contains(id("calcite")));
+        var withStains = withHighlights.with(RegionalPalette.Role.STAIN, List.of(id("red_terracotta"), id("granite")));
+        assertEquals(List.of(id("red_terracotta"), id("granite")), withStains.stains());
+        assertTrue(withStains.contains(id("red_terracotta")));
         var roundTrip = RegionalPalette.CODEC.parse(JsonOps.INSTANCE,
-            RegionalPalette.CODEC.encodeStart(JsonOps.INSTANCE, withHighlights).getOrThrow()).getOrThrow();
-        assertEquals(withHighlights, roundTrip);
+            RegionalPalette.CODEC.encodeStart(JsonOps.INSTANCE, withStains).getOrThrow()).getOrThrow();
+        assertEquals(withStains, roundTrip);
         assertEquals(7, palette.withWeight(7).with(RegionalPalette.Role.PRIMARY, List.of()).weight());
         for (String input : List.of("{\"red_beds\":{\"weight\": -1}}", "{\"red_beds\":{\"weight\": 101}}",
             """

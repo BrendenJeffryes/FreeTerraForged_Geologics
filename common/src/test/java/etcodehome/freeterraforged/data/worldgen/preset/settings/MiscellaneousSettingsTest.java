@@ -76,8 +76,9 @@ class MiscellaneousSettingsTest {
         var preset = Presets.makeFTFDefault();
         var settings = preset.miscellaneous();
         assertEquals(0, settings.geology.decoration().outcrops().creviceShading());
+        assertEquals(0, settings.geology.decoration().outcrops().mineralStains());
         var decoration = GeologySettings.Decoration.DEFAULT.withCliffAccents(0.75F).withRegionalBeds(1)
-            .withTerrainPalettes(0.4F).withOutcrops(new GeologySettings.Outcrops(0.8F));
+            .withTerrainPalettes(0.4F).withOutcrops(new GeologySettings.Outcrops(0.8F, 0.65F));
         settings.geology = settings.geology.withDecoration(decoration);
         var json = MiscellaneousSettings.CODEC.encodeStart(JsonOps.INSTANCE, settings.copy()).getOrThrow().getAsJsonObject();
         var decorationJson = json.getAsJsonObject("geology").getAsJsonObject("decoration");

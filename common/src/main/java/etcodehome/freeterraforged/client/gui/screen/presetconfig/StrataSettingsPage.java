@@ -75,6 +75,9 @@ final class StrataSettingsPage extends PresetEditorPage {
         this.addSlider(outcrops.creviceShading(), 0, 1, "freeterraforged.gui.slider.creviceShading", value ->
             settings.geology = settings.geology.withDecoration(settings.geology.decoration().withOutcrops(
                 settings.geology.decoration().outcrops().withCreviceShading(value))));
+        this.addSlider(outcrops.mineralStains(), 0, 1, "freeterraforged.gui.slider.mineralStains", value ->
+            settings.geology = settings.geology.withDecoration(settings.geology.decoration().withOutcrops(
+                settings.geology.decoration().outcrops().withMineralStains(value))));
         this.left.addWidget(PresetWidgets.createIntSlider(settings.strataRegionSize, 50, 1000,
             "freeterraforged.gui.slider.strataRegionSize", (slider, value) -> {
                 settings.strataRegionSize = (int) slider.scaleValue(value);

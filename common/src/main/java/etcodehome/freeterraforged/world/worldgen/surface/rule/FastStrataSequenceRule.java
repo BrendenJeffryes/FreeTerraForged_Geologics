@@ -440,6 +440,11 @@ public class FastStrataSequenceRule implements SurfaceRules.SurfaceRule {
 		}
 	}
 
+	public static boolean hasStructuredGeology(@Nullable SurfaceRules.RuleSource source) {
+		StrataRule strata = findStrataRule(source);
+		return strata != null && strata.geology();
+	}
+
 	public static SurfaceRules.RuleSource optimize(SurfaceRules.RuleSource root) {
 		if (root == null || root instanceof Source) {
 			return root;
@@ -447,13 +452,22 @@ public class FastStrataSequenceRule implements SurfaceRules.SurfaceRule {
 		StrataRule strata = findStrataRule(root);
 		SurfaceRules.RuleSource outerBase = strata != null ? removeStrataRule(root, strata) : root;
 		SurfaceRules.RuleSource effectiveBase;
-		if (strata != null && strata.geology() && strata.surface().isPresent()) {
-			SurfaceRules.RuleSource innerBase = strata.surface().get();
-			effectiveBase = outerBase != null ? SurfaceRules.sequence(outerBase, innerBase) : innerBase;
+		StrataRule inlineStrata = strata;
+		if (strata != null && strata.geology()) {
+			if (strata.surface().isPresent()) {
+				SurfaceRules.RuleSource innerBase = strata.surface().get();
+				effectiveBase = outerBase != null ? SurfaceRules.sequence(outerBase, innerBase) : innerBase;
+			} else {
+				effectiveBase = outerBase != null ? outerBase : SurfaceRules.sequence();
+			}
+			// Structured geology runs in the chunk post-pass after SurfaceSystem.buildSurface so
+			// GPU surface accelerators (e.g. Worldgen Accelerator) can compile and run the base
+			// biome surface rules on the GPU with bit-identical CPU verification.
+			inlineStrata = null;
 		} else {
 			effectiveBase = outerBase != null ? outerBase : SurfaceRules.sequence();
 		}
-		return new Source(effectiveBase, strata, new BiomeSurfaceRulePruner(effectiveBase));
+		return new Source(effectiveBase, inlineStrata, new BiomeSurfaceRulePruner(effectiveBase));
 	}
 
 	public static StrataRule findStrataRule(SurfaceRules.RuleSource source) {

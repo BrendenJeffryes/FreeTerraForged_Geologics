@@ -521,6 +521,89 @@ class OutcropDecorationTest {
         assertSame(Blocks.MUD.defaultBlockState(), withMud.shade(Blocks.STONE.defaultBlockState(), seq, 0.85, false));
     }
 
+    @Test
+    void mineralStainsPreserveLuminanceBridgeSmoothlyAndWorkIndependentlyOfAO() {
+        var shading = new CreviceShading(Map.of());
+        // Dark rock maps to dark rust/crimson stain; mid grey bridges through light_gray_terracotta into granite/terracotta;
+        // bright rock maps to bright stain (white_terracotta) while preserving luminance.
+        var darkStain = shading.stain(Blocks.DEEPSLATE.defaultBlockState(), RegionalSequence.GRAY_STONE,
+            CreviceShading.StainKind.LOWER_FLANK, 1.0, false, 0.0, 0.5);
+        var midBridge = shading.stain(Blocks.STONE.defaultBlockState(), RegionalSequence.GRAY_STONE,
+            CreviceShading.StainKind.LOWER_FLANK, 0.40, false, 0.1, 0.5);
+        var midCore = shading.stain(Blocks.STONE.defaultBlockState(), RegionalSequence.GRAY_STONE,
+            CreviceShading.StainKind.LOWER_FLANK, 1.0, false, 0.0, 0.5);
+        var brightStain = shading.stain(Blocks.DIORITE.defaultBlockState(), RegionalSequence.GRAY_STONE,
+            CreviceShading.StainKind.LOWER_FLANK, 1.0, false, 0.0, 0.5);
+
+        assertTrue(CreviceShading.isDarker(darkStain, midCore), "Dark rock stain should stay darker than mid rock stain: " + darkStain + " vs " + midCore);
+        assertSame(Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState(), midBridge);
+        assertTrue(CreviceShading.isBrighter(brightStain, midCore), "Bright rock stain should stay brighter than mid rock stain: " + brightStain + " vs " + midCore);
+
+        // Ore-compatible mode only produces ore-replaceable stone blocks.
+        var oreStain = shading.stain(Blocks.STONE.defaultBlockState(), RegionalSequence.GRAY_STONE,
+            CreviceShading.StainKind.LOWER_FLANK, 1.0, true, 0.0, 0.5);
+        assertSame(Blocks.GRANITE.defaultBlockState(), oreStain, "Expected ore-replaceable granite stain");
+
+        // Custom Role.STAIN ramp overrides default mineral stains.
+        var customStainPalette = new RegionalPalette(List.of(), List.of(), List.of(), List.of(), List.of(),
+            List.of(ResourceLocation.withDefaultNamespace("brown_terracotta"),
+                ResourceLocation.withDefaultNamespace("orange_terracotta"),
+                ResourceLocation.withDefaultNamespace("sandstone")),
+            RegionalPalette.DEFAULT_WEIGHT);
+        var customShading = new CreviceShading(Map.of(RegionalSequence.GRAY_STONE, customStainPalette));
+        assertSame(Blocks.BROWN_TERRACOTTA.defaultBlockState(), customShading.stain(
+            Blocks.BLACKSTONE.defaultBlockState(), RegionalSequence.GRAY_STONE,
+            CreviceShading.StainKind.LOWER_FLANK, 1.0, false, 0.0, 0.5));
+        assertSame(Blocks.SANDSTONE.defaultBlockState(), customShading.stain(
+            Blocks.CALCITE.defaultBlockState(), RegionalSequence.GRAY_STONE,
+            CreviceShading.StainKind.LOWER_FLANK, 1.0, false, 0.0, 0.5));
+
+        // Works independently with creviceShading = 0 and mineralStains = 1.0 on a real exposed massif.
+        var bedrock = new GeologySampler() {
+            @Override
+            public RockSample sample(int x, double y, int z) {
+                return new RockSample(RockType.STONE, y);
+            }
+
+            @Override
+            public Bedding bedding(int x, double y, int z) {
+                return new Bedding(0, 0, 0, 0, 256, RegionalSequence.GRAY_STONE);
+            }
+        };
+        var stainsOnly = new OutcropDecoration(bedrock, 77L, new Outcrops(0.0F, 1.0F));
+        assertFalse(stainsOnly.hasShading());
+        assertTrue(stainsOnly.hasStains());
+
+        var cells = ChunkFilterGrid.allocateHolderCells();
+        for (int lz = -1; lz <= 16; lz++) {
+            for (int lx = -1; lx <= 16; lx++) {
+                var cell = ChunkFilterGrid.getPaddedCell(cells, lx, lz);
+                // Conical rock peak rising 28 blocks from the edge so lower flanks, ledges, and convex crest all appear.
+                double dist = Math.hypot(lx - 7.5, lz - 7.5);
+                double h = Math.max(80.0, 112.0 - dist * 4.0);
+                cell.height = (float) (h / 256.0);
+                cell.gradient = dist < 1.5 ? 0.3F : 1.0F;
+            }
+        }
+        int stainedLower = 0, stainedUpper = 0;
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                int sy = (int) Math.round(ChunkFilterGrid.getPaddedCell(cells, lx, lz).height * 256.0);
+                var col = stainsOnly.column(lx, lz, sy, cells, 256);
+                assertNotNull(col);
+                for (int y = sy; y >= sy - 5; y--) {
+                    var out = col.decorate(y, Blocks.STONE.defaultBlockState(), false);
+                    if (!out.is(Blocks.STONE)) {
+                        if (y < 96) stainedLower++;
+                        else stainedUpper++;
+                    }
+                }
+            }
+        }
+        assertTrue(stainedLower > 0, "Expected lower-flank/ledge mineral stains with AO disabled");
+        assertTrue(stainedUpper > 0, "Expected crest/ledge mineral stains on upper peak with AO disabled");
+    }
+
     private static GeologySampler twoPalettes() {
         return new GeologySampler() {
             @Override

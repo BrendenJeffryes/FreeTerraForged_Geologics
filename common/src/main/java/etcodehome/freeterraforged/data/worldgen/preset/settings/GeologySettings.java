@@ -226,25 +226,37 @@ public record GeologySettings(boolean unconformities, Layers layers,
         }
     }
 
-    public record Outcrops(float creviceShading) {
-        public static final Outcrops NONE = new Outcrops(0F);
+    public record Outcrops(float creviceShading, float mineralStains) {
+        public static final Outcrops NONE = new Outcrops(0F, 0F);
         public static final Outcrops DEFAULT = NONE;
         public static final Codec<Outcrops> CODEC = RecordCodecBuilder.create(i -> i.group(
-            Codec.floatRange(0, 1).optionalFieldOf("creviceShading", DEFAULT.creviceShading).forGetter(Outcrops::creviceShading)
+            Codec.floatRange(0, 1).optionalFieldOf("creviceShading", DEFAULT.creviceShading).forGetter(Outcrops::creviceShading),
+            Codec.floatRange(0, 1).optionalFieldOf("mineralStains", DEFAULT.mineralStains).forGetter(Outcrops::mineralStains)
         ).apply(i, Outcrops::new));
 
         public Outcrops {
             if (!Float.isFinite(creviceShading) || creviceShading < 0 || creviceShading > 1) {
                 throw new IllegalArgumentException("Invalid crevice shading: " + creviceShading);
             }
+            if (!Float.isFinite(mineralStains) || mineralStains < 0 || mineralStains > 1) {
+                throw new IllegalArgumentException("Invalid mineral stains: " + mineralStains);
+            }
+        }
+
+        public Outcrops(float creviceShading) {
+            this(creviceShading, 0F);
         }
 
         public boolean enabled() {
-            return creviceShading > 0;
+            return creviceShading > 0 || mineralStains > 0;
         }
 
         public Outcrops withCreviceShading(float value) {
-            return new Outcrops(value);
+            return new Outcrops(value, this.mineralStains);
+        }
+
+        public Outcrops withMineralStains(float value) {
+            return new Outcrops(this.creviceShading, value);
         }
     }
 

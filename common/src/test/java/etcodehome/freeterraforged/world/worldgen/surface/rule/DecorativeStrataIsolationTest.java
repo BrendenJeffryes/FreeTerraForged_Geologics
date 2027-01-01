@@ -253,6 +253,111 @@ class DecorativeStrataIsolationTest {
         }
     }
 
+    @Test
+    void chunkGeologyPostPassMatchesComposeAndPreservesSurfaceAndVolcanoes() {
+        var preset = Presets.makeFTFDefault();
+        preset.miscellaneous().strataDecorator = true;
+        preset.miscellaneous().structuredStrata = true;
+        preset.miscellaneous().geology = preset.miscellaneous().geology.withDecoration(
+            preset.miscellaneous().geology.decoration().withOutcrops(new Outcrops(0.7F, 0.5F)));
+
+        var biomes = new MappedRegistry<Biome>(Registries.BIOME, Lifecycle.stable());
+        var biomeBuilder = new Biome.BiomeBuilder().hasPrecipitation(true).temperature(0.7F).downfall(0.5F)
+            .specialEffects(new BiomeSpecialEffects.Builder().waterColor(0).waterFogColor(0).fogColor(0).skyColor(0).build())
+            .mobSpawnSettings(MobSpawnSettings.EMPTY).generationSettings(BiomeGenerationSettings.EMPTY);
+        var regInfo = new RegistrationInfo(Optional.empty(), Lifecycle.stable());
+        var plains = biomes.register(Biomes.PLAINS, biomeBuilder.build(), regInfo);
+        var badlands = biomes.register(Biomes.ERODED_BADLANDS, biomeBuilder.build(), regInfo);
+        biomes.freeze();
+
+        BlockState bedrock = Blocks.BEDROCK.defaultBlockState();
+        BlockState deepslate = Blocks.DEEPSLATE.defaultBlockState();
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        BlockState dirt = Blocks.DIRT.defaultBlockState();
+        BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState();
+        BlockState terracotta = Blocks.ORANGE_TERRACOTTA.defaultBlockState();
+
+        for (boolean oreCompatible : new boolean[]{false, true}) {
+            preset.miscellaneous().oreCompatibleStoneOnly = oreCompatible;
+            try (var context = context(preset)) {
+                var chunkPos = new ChunkPos(14, -9);
+                var postChunk = new ProtoChunk(chunkPos, UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomes, null);
+                var refChunk = new ProtoChunk(chunkPos, UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomes, null);
+                BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        int wx = chunkPos.getBlockX(lx);
+                        int wz = chunkPos.getBlockZ(lz);
+                        boolean isBad = lx >= 10;
+                        int surfaceY = 110 + (lx * 2) - lz;
+                        for (int y = -64; y <= surfaceY; y++) {
+                            BlockState base;
+                            if (y <= -60) {
+                                base = bedrock;
+                            } else if (y <= 0 || (y <= 6 && ((lx + lz + y) & 1) == 0)) {
+                                base = deepslate;
+                            } else if (isBad && y >= 70 && y <= surfaceY - 1) {
+                                base = terracotta;
+                            } else if (!isBad && y == surfaceY) {
+                                base = grass;
+                            } else if (!isBad && y == surfaceY - 1) {
+                                base = dirt;
+                            } else if (lx == 2 && lz == 2 && y == surfaceY - 3) {
+                                // Simulated surface volcano caldera deepslate above y=8
+                                base = deepslate;
+                            } else {
+                                base = stone;
+                            }
+                            pos.set(wx, y, wz);
+                            postChunk.setBlockState(pos, base, false);
+                            refChunk.setBlockState(pos, base, false);
+                        }
+                    }
+                }
+                Heightmap.primeHeightmaps(postChunk, Set.of(Heightmap.Types.WORLD_SURFACE_WG));
+                Heightmap.primeHeightmaps(refChunk, Set.of(Heightmap.Types.WORLD_SURFACE_WG));
+
+                java.util.function.Function<BlockPos, net.minecraft.core.Holder<Biome>> biomeGetter =
+                    p -> p.getX() >= chunkPos.getBlockX(10) ? badlands : plains;
+                GeologicalSurfaceRules.applyChunkGeology(postChunk, biomeGetter, context, null);
+
+                var refCtx = new SurfaceRules.Context(null, null, refChunk, null, biomeGetter, biomes, null);
+                var refGeo = GeologicalSurfaceRules.geology(refCtx, context);
+
+                for (int lz = 0; lz < 16; lz += 2) {
+                    for (int lx = 0; lx < 16; lx += 2) {
+                        int wx = chunkPos.getBlockX(lx);
+                        int wz = chunkPos.getBlockZ(lz);
+                        int surfaceY = 110 + (lx * 2) - lz;
+                        for (int y = surfaceY; y >= -64; y--) {
+                            pos.set(wx, y, wz);
+                            BlockState original = refChunk.getBlockState(pos);
+                            BlockState actual = postChunk.getBlockState(pos);
+                            if (original.is(Blocks.BEDROCK) || original.is(Blocks.GRASS_BLOCK) || original.is(Blocks.DIRT)) {
+                                assertEquals(original, actual, "Must preserve non-rock surface/bedrock at " + pos);
+                                continue;
+                            }
+                            if (original.is(Blocks.DEEPSLATE) && y > 8) {
+                                assertEquals(deepslate, actual, "Must preserve surface caldera deepslate above y=8 at " + pos);
+                                continue;
+                            }
+                            if (oreCompatible && !original.is(Blocks.STONE)) {
+                                assertEquals(original, actual, "Ore-compatible mode must preserve non-stone at " + pos);
+                                continue;
+                            }
+                            BlockState expected = refGeo.tryApply(wx, y, wz);
+                            if (expected == null) {
+                                expected = original;
+                            }
+                            assertEquals(expected, actual,
+                                "Post-pass mismatch at (" + wx + "," + y + "," + wz + ") oreCompatible=" + oreCompatible);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private static GeneratorContext context(Preset preset) {
         var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY).freeze();
         var noise = preset.buildPreviewLookups(registries).lookupOrThrow(FTFRegistries.NOISE);
